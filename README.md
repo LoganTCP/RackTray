@@ -2,7 +2,7 @@
 
 A native macOS Tahoe-style menu bar application built with **Swift 6** and **SwiftUI** for monitoring your Proxmox VE homelab, Automatic Ripping Machine (ARM) / HandBrake media pipeline, and safe one-way `rsync` backups.
 
-> **[Download Latest Release](https://github.com/LoganTCP/RackTray/releases/latest)** · **[Read the Wiki](wiki/Home.md)** · **[Roadmap](wiki/Roadmap.md)**
+> **[Download Latest Release](https://github.com/LoganTCP/RackTray/releases/latest)** · **[Read the Wiki](https://github.com/LoganTCP/RackTray/wiki)** · **[Roadmap](https://github.com/LoganTCP/RackTray/wiki/Roadmap)** · **[MIT License](LICENSE)**
 
 ---
 
@@ -31,14 +31,14 @@ RackTray is distributed as a **Universal macOS app** supporting both **Apple Sil
 
 ## Documentation & Wiki
 
-Check out the **[RackTray Wiki](wiki/Home.md)** for step-by-step setup guides for every setting and integration:
+Check out the **[RackTray Wiki](https://github.com/LoganTCP/RackTray/wiki)** for step-by-step setup guides for every setting and integration:
 
-- **[Getting Started](wiki/Getting-Started.md)** — First launch, Menu Bar indicators, Demo Mode, and Login Items
-- **[Proxmox VE Setup](wiki/Proxmox-VE-Setup.md)** — Creating an API Token, `PVEAuditor` permissions, self-signed TLS, LXC pills, and ZFS monitoring
-- **[Disc Ripper (ARM) Setup](wiki/Disc-Ripper-ARM-Setup.md)** — Connecting ARM JSON endpoints or log files
-- **[Separate HandBrake Server](wiki/Separate-HandBrake-Server.md)** — Monitoring a dedicated Docker/Proxmox HandBrake server via SSH/Docker, HTTP, or Log File
-- **[Music / Project Offload (`rsync`)](wiki/Music-Project-Offload.md)** — Safe one-way SSH & SMB backups without `--delete`
-- **[Notifications & Security](wiki/Notifications-and-Security.md)** — Keychain storage, TLS scoping, and macOS Notification Center behavior
+- **[Getting Started](https://github.com/LoganTCP/RackTray/wiki/Getting-Started)** — First launch, Menu Bar indicators, Demo Mode, and Login Items
+- **[Proxmox VE Setup](https://github.com/LoganTCP/RackTray/wiki/Proxmox-VE-Setup)** — Creating an API Token, `PVEAuditor` permissions, self-signed TLS, LXC pills, and ZFS monitoring
+- **[Disc Ripper (ARM) Setup](https://github.com/LoganTCP/RackTray/wiki/Disc-Ripper-ARM-Setup)** — Connecting ARM JSON endpoints or log files
+- **[Separate HandBrake Server](https://github.com/LoganTCP/RackTray/wiki/Separate-HandBrake-Server)** — Monitoring a dedicated Docker/Proxmox HandBrake server via SSH/Docker, HTTP, or Log File
+- **[Music / Project Offload (`rsync`)](https://github.com/LoganTCP/RackTray/wiki/Music-Project-Offload)** — Safe one-way SSH & SMB backups without `--delete`
+- **[Notifications & Security](https://github.com/LoganTCP/RackTray/wiki/Notifications-and-Security)** — Keychain storage, TLS scoping, and macOS Notification Center behavior
 
 ---
 
@@ -66,7 +66,7 @@ swift test
 To compile an optimized Universal (`arm64` + `x86_64`) `RackTray.app` with its custom icon, `Info.plist`, and release `.zip` + `.sha256`:
 
 ```bash
-./scripts/bundle-app.sh 1.1.0
+./scripts/bundle-app.sh 1.1.1
 open dist/RackTray.app
 ```
 
@@ -74,7 +74,13 @@ open dist/RackTray.app
 
 ## Roadmap
 
-Planned improvements tracked in **[wiki/Roadmap.md](wiki/Roadmap.md)**:
+Planned improvements tracked on the **[Roadmap Wiki page](https://github.com/LoganTCP/RackTray/wiki/Roadmap)**:
 - **Drag-and-drop `.dmg` installer** with a custom graphic background and install arrow (replacing `.zip` downloads)
 - **Per-module visibility toggles** in Settings to show/hide Proxmox VE, ARM Ripper, HandBrake Server, or Offload individually
 - **Built-in "Start at Login" checkbox** in Settings (`SMAppService.mainApp`)
+
+---
+
+## License
+
+RackTray is released under the **[MIT License](LICENSE)**.
