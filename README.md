@@ -4,6 +4,10 @@ A native macOS Tahoe-style menu bar application built with **Swift 6** and **Swi
 
 > **[Download Latest Release](https://github.com/LoganTCP/RackTray/releases/latest)** · **[Read the Wiki](https://github.com/LoganTCP/RackTray/wiki)** · **[Roadmap](https://github.com/LoganTCP/RackTray/wiki/Roadmap)** · **[MIT License](LICENSE)**
 
+<p align="center">
+  <img src="docs/assets/racktray-hud-preview.png" alt="RackTray macOS Menu Bar HUD Preview" width="480" />
+</p>
+
 ---
 
 ## Features
