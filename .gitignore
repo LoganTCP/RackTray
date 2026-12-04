@@ -17,3 +17,6 @@ dist/
 *.xcworkspace
 xcuserdata/
 .vscode/
+
+# Local AI agent context (not synced to GitHub)
+GEMINI.md
