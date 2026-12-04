@@ -10,65 +10,63 @@ public struct RipperSectionView: View {
 
     public var body: some View {
         GlassCard {
-            VStack(alignment: .leading, spacing: 9) {
-                if viewModel.settings.handBrake.enabled {
-                    // Split pipeline: dedicated ARM (e.g. Raspberry Pi) + dedicated HandBrake (e.g. Proxmox Docker)
-                    pipelineSubSection(
-                        title: "ARM Ripper",
-                        systemImage: "opticaldisc",
-                        tint: .cyan,
-                        isRefreshing: viewModel.isRefreshingRipper,
-                        snapshot: viewModel.ripperSnapshot,
-                        error: viewModel.ripperError,
-                        idleMessage: "Drive idle — waiting for next disc",
-                        unconfiguredTitle: "Configure ARM Ripper",
-                        unconfiguredSubtitle: "Point to your ARM host endpoint or log file."
-                    )
-
-                    Divider()
-                        .opacity(0.35)
-
-                    pipelineSubSection(
-                        title: "HandBrake Server",
-                        systemImage: "film.stack",
-                        tint: .indigo,
-                        isRefreshing: viewModel.isRefreshingHandBrake,
-                        snapshot: viewModel.handBrakeSnapshot,
-                        error: viewModel.handBrakeError,
-                        idleMessage: "Encoder idle — queue empty",
-                        unconfiguredTitle: "Configure HandBrake Server",
-                        unconfiguredSubtitle: "Connect via SSH/Docker, HTTP endpoint, or log file."
-                    )
-                } else {
-                    // Single combined ARM + HandBrake server
-                    pipelineSubSection(
-                        title: "Disc Ripper",
-                        systemImage: "opticaldisc",
-                        tint: .indigo,
-                        isRefreshing: viewModel.isRefreshingRipper,
-                        snapshot: viewModel.ripperSnapshot,
-                        error: viewModel.ripperError,
-                        idleMessage: "Drive idle — waiting for next disc",
-                        unconfiguredTitle: "Monitor ARM or HandBrake",
-                        unconfiguredSubtitle: "Set an ARM JSON endpoint or log file path to track rips."
-                    )
-                }
-            }
+            MediaWorkerContentView(
+                title: viewModel.settings.handBrake.enabled ? "ARM Ripper" : "Disc Ripper",
+                systemImage: "opticaldisc",
+                tint: viewModel.settings.handBrake.enabled ? .cyan : .indigo,
+                isRefreshing: viewModel.isRefreshingRipper,
+                snapshot: viewModel.ripperSnapshot,
+                error: viewModel.ripperError,
+                idleMessage: "Drive idle — waiting for next disc",
+                unconfiguredTitle: viewModel.settings.handBrake.enabled ? "Configure ARM Ripper" : "Monitor ARM or HandBrake",
+                unconfiguredSubtitle: viewModel.settings.handBrake.enabled
+                    ? "Point to your ARM host endpoint or log file."
+                    : "Set an ARM JSON endpoint or log file path to track rips.",
+                onSetupTap: { viewModel.activeTab = .settings }
+            )
         }
     }
+}
 
-    @ViewBuilder
-    private func pipelineSubSection(
-        title: String,
-        systemImage: String,
-        tint: Color,
-        isRefreshing: Bool,
-        snapshot: RipperSnapshot?,
-        error: String?,
-        idleMessage: String,
-        unconfiguredTitle: String,
-        unconfiguredSubtitle: String
-    ) -> some View {
+/// Standalone visual card for a separate HandBrake server (e.g. Docker container on Proxmox).
+public struct HandBrakeSectionView: View {
+    @Bindable var viewModel: HUDViewModel
+
+    public init(viewModel: HUDViewModel) {
+        self.viewModel = viewModel
+    }
+
+    public var body: some View {
+        GlassCard {
+            MediaWorkerContentView(
+                title: "HandBrake Server",
+                systemImage: "film.stack",
+                tint: .indigo,
+                isRefreshing: viewModel.isRefreshingHandBrake,
+                snapshot: viewModel.handBrakeSnapshot,
+                error: viewModel.handBrakeError,
+                idleMessage: "Encoder idle — queue empty",
+                unconfiguredTitle: "Configure HandBrake Server",
+                unconfiguredSubtitle: "Connect via SSH/Docker, HTTP endpoint, or log file.",
+                onSetupTap: { viewModel.activeTab = .settings }
+            )
+        }
+    }
+}
+
+private struct MediaWorkerContentView: View {
+    let title: String
+    let systemImage: String
+    let tint: Color
+    let isRefreshing: Bool
+    let snapshot: RipperSnapshot?
+    let error: String?
+    let idleMessage: String
+    let unconfiguredTitle: String
+    let unconfiguredSubtitle: String
+    let onSetupTap: () -> Void
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Image(systemName: systemImage)
@@ -93,7 +91,7 @@ public struct RipperSectionView: View {
                 if let job = snapshot.primaryJob {
                     jobCard(job)
                 } else {
-                    idleRow(idleMessage)
+                    idleRow
                 }
             } else if let error {
                 HStack(spacing: 8) {
@@ -105,7 +103,7 @@ public struct RipperSectionView: View {
                         .lineLimit(2)
                 }
             } else {
-                unconfiguredRow(title: unconfiguredTitle, subtitle: unconfiguredSubtitle)
+                unconfiguredRow
             }
         }
     }
@@ -184,11 +182,11 @@ public struct RipperSectionView: View {
         .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
-    private func idleRow(_ message: String) -> some View {
+    private var idleRow: some View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark.circle")
                 .foregroundStyle(.secondary)
-            Text(message)
+            Text(idleMessage)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
@@ -196,21 +194,19 @@ public struct RipperSectionView: View {
         .padding(.vertical, 2)
     }
 
-    private func unconfiguredRow(title: String, subtitle: String) -> some View {
+    private var unconfiguredRow: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text(unconfiguredTitle)
                     .font(.system(size: 11.5, weight: .semibold))
-                Text(subtitle)
+                Text(unconfiguredSubtitle)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Setup") {
-                viewModel.activeTab = .settings
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            Button("Setup", action: onSetupTap)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
         }
     }
 }

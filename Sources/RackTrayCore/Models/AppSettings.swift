@@ -1,6 +1,12 @@
 import Foundation
 
 public struct AppSettings: Codable, Sendable, Equatable {
+    // Module Visibility Toggles
+    public var showProxmoxModule: Bool
+    public var showRipperModule: Bool
+    public var showHandBrakeModule: Bool
+    public var showBackupModule: Bool
+
     // Proxmox VE
     public var proxmoxHostURL: String
     public var proxmoxNodeName: String
@@ -19,15 +25,22 @@ public struct AppSettings: Codable, Sendable, Equatable {
     // Separate HandBrake Server (optional — e.g. Docker container on Proxmox)
     public var handBrake: HandBrakeConfig
 
-    // Music / Project Offload
+    // One-Way Folder Backup (rsync)
     public var offload: OffloadConfig
     public var notifyOnOffloadCompletion: Bool
 
-    // General
+    // General & Popover Layout
     public var pollIntervalSeconds: Double
     public var demoModeEnabled: Bool
+    public var popoverWidth: Double
+    /// 0 means auto-fit all visible modules without scrolling; > 0 uses the user's custom dragged height.
+    public var popoverHeight: Double
 
     public init(
+        showProxmoxModule: Bool = true,
+        showRipperModule: Bool = true,
+        showHandBrakeModule: Bool = true,
+        showBackupModule: Bool = true,
         proxmoxHostURL: String = "",
         proxmoxNodeName: String = "",
         proxmoxTokenID: String = "",
@@ -42,8 +55,14 @@ public struct AppSettings: Codable, Sendable, Equatable {
         offload: OffloadConfig = OffloadConfig(),
         notifyOnOffloadCompletion: Bool = true,
         pollIntervalSeconds: Double = 10.0,
-        demoModeEnabled: Bool = false
+        demoModeEnabled: Bool = false,
+        popoverWidth: Double = 412.0,
+        popoverHeight: Double = 0.0
     ) {
+        self.showProxmoxModule = showProxmoxModule
+        self.showRipperModule = showRipperModule
+        self.showHandBrakeModule = showHandBrakeModule
+        self.showBackupModule = showBackupModule
         self.proxmoxHostURL = proxmoxHostURL
         self.proxmoxNodeName = proxmoxNodeName
         self.proxmoxTokenID = proxmoxTokenID
@@ -59,11 +78,17 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.notifyOnOffloadCompletion = notifyOnOffloadCompletion
         self.pollIntervalSeconds = pollIntervalSeconds
         self.demoModeEnabled = demoModeEnabled
+        self.popoverWidth = popoverWidth
+        self.popoverHeight = popoverHeight
     }
 
-    // Backward-compatible decoder so existing v1.0.0 UserDefaults payloads decode seamlessly
+    // Backward-compatible decoder so v1.0.x / v1.1.x settings migrate seamlessly
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.showProxmoxModule = try c.decodeIfPresent(Bool.self, forKey: .showProxmoxModule) ?? true
+        self.showRipperModule = try c.decodeIfPresent(Bool.self, forKey: .showRipperModule) ?? true
+        self.showHandBrakeModule = try c.decodeIfPresent(Bool.self, forKey: .showHandBrakeModule) ?? true
+        self.showBackupModule = try c.decodeIfPresent(Bool.self, forKey: .showBackupModule) ?? true
         self.proxmoxHostURL = try c.decodeIfPresent(String.self, forKey: .proxmoxHostURL) ?? ""
         self.proxmoxNodeName = try c.decodeIfPresent(String.self, forKey: .proxmoxNodeName) ?? ""
         self.proxmoxTokenID = try c.decodeIfPresent(String.self, forKey: .proxmoxTokenID) ?? ""
@@ -79,6 +104,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.notifyOnOffloadCompletion = try c.decodeIfPresent(Bool.self, forKey: .notifyOnOffloadCompletion) ?? true
         self.pollIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .pollIntervalSeconds) ?? 10.0
         self.demoModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .demoModeEnabled) ?? false
+        self.popoverWidth = try c.decodeIfPresent(Double.self, forKey: .popoverWidth) ?? 412.0
+        self.popoverHeight = try c.decodeIfPresent(Double.self, forKey: .popoverHeight) ?? 0.0
     }
 
     public var watchedContainerNames: [String] {
@@ -104,5 +131,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
 
     public var isHandBrakeConfigured: Bool {
         handBrake.isConfigured
+    }
+
+    public var hasAnyVisibleModule: Bool {
+        showProxmoxModule || showRipperModule || (showHandBrakeModule && handBrake.enabled) || showBackupModule
     }
 }

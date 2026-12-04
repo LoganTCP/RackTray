@@ -3,19 +3,20 @@ set -euo pipefail
 
 # Builds a Universal (Apple Silicon arm64 + Intel x86_64) release of RackTray,
 # generates a native macOS AppIcon.icns, packages dist/RackTray.app, and creates
-# a macOS-safe release zip + SHA-256 checksum ready for GitHub Releases.
+# a polished drag-and-drop macOS .dmg installer with a custom graphic background
+# and install arrow, plus a SHA-256 checksum.
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="RackTray"
-VERSION="${1:-1.1.0}"
+VERSION="${1:-1.2.0}"
 VERSION="${VERSION#v}"
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
 CONTENTS="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
 RESOURCES_DIR="${CONTENTS}/Resources"
-ZIP_NAME="${APP_NAME}-v${VERSION}-macos-universal.zip"
-ZIP_PATH="${DIST_DIR}/${ZIP_NAME}"
+DMG_NAME="${APP_NAME}-v${VERSION}-macos-universal.dmg"
+DMG_PATH="${DIST_DIR}/${DMG_NAME}"
 
 echo "Building ${APP_NAME} v${VERSION} (Universal: arm64 + x86_64, release)..."
 cd "${ROOT_DIR}"
@@ -35,12 +36,12 @@ if [[ ! -f "${BIN_PATH}" ]]; then
     exit 1
 fi
 
-rm -rf "${APP_BUNDLE}" "${ZIP_PATH}" "${ZIP_PATH}.sha256"
+rm -rf "${APP_BUNDLE}" "${DMG_PATH}" "${DMG_PATH}.sha256"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
-# Generate native macOS AppIcon.icns directly using AppKit
+# 1. Generate native macOS AppIcon.icns directly using AppKit
 swift - "${RESOURCES_DIR}/AppIcon.icns" << 'SWIFT'
 import AppKit
 import Foundation
@@ -153,6 +154,7 @@ try icns.write(to: URL(fileURLWithPath: outputPath))
 print("Generated \(outputPath) (\(icns.count) bytes)")
 SWIFT
 
+# 2. Write Info.plist & ad-hoc sign RackTray.app
 cat > "${CONTENTS}/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -186,14 +188,243 @@ cat > "${CONTENTS}/Info.plist" << PLIST
 </plist>
 PLIST
 
-# Ad-hoc sign so Keychain access and UNUserNotificationCenter stay consistent
 codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
 
-# Archive preserving macOS bundle metadata and permissions
-ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
-(cd "${DIST_DIR}" && shasum -a 256 "${ZIP_NAME}" > "${ZIP_NAME}.sha256")
+# 3. Stage drag-and-drop DMG with custom Retina graphic background + arrow
+STAGING_DIR="$(mktemp -d /tmp/racktray-dmg-stage.XXXXXX)"
+RW_DMG="${STAGING_DIR}/${APP_NAME}-rw.dmg"
+MOUNT_POINT=""
+
+cleanup() {
+    if [[ -n "${MOUNT_POINT}" && -d "${MOUNT_POINT}" ]]; then
+        hdiutil detach "${MOUNT_POINT}" -quiet || hdiutil detach "${MOUNT_POINT}" -force -quiet || true
+    fi
+    rm -rf "${STAGING_DIR}"
+}
+trap cleanup EXIT
+
+DMG_CONTENT="${STAGING_DIR}/content"
+mkdir -p "${DMG_CONTENT}/.background"
+cp -R "${APP_BUNDLE}" "${DMG_CONTENT}/${APP_NAME}.app"
+ln -s /Applications "${DMG_CONTENT}/Applications"
+cp "${RESOURCES_DIR}/AppIcon.icns" "${DMG_CONTENT}/.VolumeIcon.icns"
+
+# Render 660x460pt @2x (1320x920px) Retina Tahoe-style DMG background with bleed margin & install arrow
+swift - "${DMG_CONTENT}/.background/background.png" "${VERSION}" << 'SWIFT'
+import AppKit
+import Foundation
+
+let outPath = CommandLine.arguments[1]
+let version = CommandLine.arguments[2]
+let logicalW: CGFloat = 660
+// 420pt visible target height + 40pt bottom bleed so Finder never shows a white strip
+let visibleH: CGFloat = 420
+let logicalH: CGFloat = 460
+let scale: CGFloat = 2.0
+
+guard let rep = NSBitmapImageRep(
+    bitmapDataPlanes: nil,
+    pixelsWide: Int(logicalW * scale),
+    pixelsHigh: Int(logicalH * scale),
+    bitsPerSample: 8,
+    samplesPerPixel: 4,
+    hasAlpha: true,
+    isPlanar: false,
+    colorSpaceName: .deviceRGB,
+    bytesPerRow: 0,
+    bitsPerPixel: 0
+) else {
+    fatalError("Failed to allocate bitmap")
+}
+rep.size = NSSize(width: logicalW, height: logicalH)
+
+NSGraphicsContext.saveGraphicsState()
+guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { fatalError("No context") }
+NSGraphicsContext.current = ctx
+let cg = ctx.cgContext
+
+// Deep Tahoe dark slate gradient covering full height including bleed
+let bgRect = NSRect(x: 0, y: 0, width: logicalW, height: logicalH)
+let bgGradient = NSGradient(
+    starting: NSColor(calibratedRed: 0.08, green: 0.10, blue: 0.16, alpha: 1.0),
+    ending: NSColor(calibratedRed: 0.13, green: 0.16, blue: 0.24, alpha: 1.0)
+)
+bgGradient?.draw(in: bgRect, angle: -35)
+
+// Coordinates are measured from the top of the image (Finder pins background top-left at (0, 0))
+let iconTopY: CGFloat = 212
+let iconCenterY: CGFloat = logicalH - iconTopY
+let leftCenter = NSPoint(x: 175, y: iconCenterY)
+let rightCenter = NSPoint(x: 485, y: iconCenterY)
+
+// Ultra-smooth radial ambient glows with zero hard edges
+func drawSoftGlow(center: CGPoint, radius: CGFloat, r: CGFloat, g: CGFloat, b: CGFloat) {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let colors = [
+        CGColor(colorSpace: colorSpace, components: [r, g, b, 0.22])!,
+        CGColor(colorSpace: colorSpace, components: [r, g, b, 0.07])!,
+        CGColor(colorSpace: colorSpace, components: [r, g, b, 0.0])!
+    ] as CFArray
+    let locations: [CGFloat] = [0.0, 0.45, 1.0]
+    if let grad = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) {
+        cg.drawRadialGradient(
+            grad,
+            startCenter: center,
+            startRadius: 0,
+            endCenter: center,
+            endRadius: radius,
+            options: []
+        )
+    }
+}
+
+drawSoftGlow(center: leftCenter, radius: 190, r: 0.98, g: 0.48, b: 0.14)
+drawSoftGlow(center: rightCenter, radius: 190, r: 0.35, g: 0.35, b: 0.94)
+
+// Frosted glass drop wells sized generously to frame both icons and their Finder labels
+func drawGlassSlot(center: NSPoint) {
+    let slotW: CGFloat = 156
+    let slotH: CGFloat = 164
+    let rect = NSRect(x: center.x - slotW / 2, y: center.y - slotH / 2 - 8, width: slotW, height: slotH)
+    let path = NSBezierPath(roundedRect: rect, xRadius: 24, yRadius: 24)
+    NSColor.white.withAlphaComponent(0.065).setFill()
+    path.fill()
+    NSColor.white.withAlphaComponent(0.16).setStroke()
+    path.lineWidth = 1.0
+    path.stroke()
+}
+
+drawGlassSlot(center: leftCenter)
+drawGlassSlot(center: rightCenter)
+
+// Gradient install arrow pointing from RackTray.app -> Applications
+let arrowStartX: CGFloat = 278
+let arrowEndX: CGFloat = 382
+let arrowY: CGFloat = iconCenterY + 2
+let shaftHalf: CGFloat = 5.5
+let headLen: CGFloat = 26
+let headHalf: CGFloat = 17
+
+let arrowPath = NSBezierPath()
+arrowPath.move(to: NSPoint(x: arrowStartX, y: arrowY - shaftHalf))
+arrowPath.line(to: NSPoint(x: arrowEndX - headLen, y: arrowY - shaftHalf))
+arrowPath.line(to: NSPoint(x: arrowEndX - headLen, y: arrowY - headHalf))
+arrowPath.line(to: NSPoint(x: arrowEndX, y: arrowY))
+arrowPath.line(to: NSPoint(x: arrowEndX - headLen, y: arrowY + headHalf))
+arrowPath.line(to: NSPoint(x: arrowEndX - headLen, y: arrowY + shaftHalf))
+arrowPath.line(to: NSPoint(x: arrowStartX, y: arrowY + shaftHalf))
+arrowPath.close()
+
+cg.saveGState()
+cg.setShadow(offset: CGSize(width: 0, height: -2), blur: 14, color: NSColor(calibratedRed: 0.98, green: 0.48, blue: 0.14, alpha: 0.45).cgColor)
+let arrowGrad = NSGradient(
+    starting: NSColor(calibratedRed: 0.99, green: 0.56, blue: 0.22, alpha: 0.95),
+    ending: NSColor(calibratedRed: 0.49, green: 0.45, blue: 0.98, alpha: 0.95)
+)
+arrowGrad?.draw(in: arrowPath, angle: 0)
+cg.restoreGState()
+
+NSColor.white.withAlphaComponent(0.35).setStroke()
+arrowPath.lineWidth = 0.8
+arrowPath.stroke()
+
+// Title, Subtitle, and Version Footer anchored cleanly within the 420pt visible window area
+let titleStyle = NSMutableParagraphStyle()
+titleStyle.alignment = .center
+
+let titleAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 26, weight: .bold),
+    .foregroundColor: NSColor.white.withAlphaComponent(0.96),
+    .paragraphStyle: titleStyle
+]
+let subtitleAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 13.5, weight: .medium),
+    .foregroundColor: NSColor.white.withAlphaComponent(0.70),
+    .paragraphStyle: titleStyle
+]
+let footerAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium),
+    .foregroundColor: NSColor.white.withAlphaComponent(0.46),
+    .paragraphStyle: titleStyle
+]
+
+NSString(string: "Install RackTray").draw(
+    in: NSRect(x: 0, y: logicalH - 58, width: logicalW, height: 34),
+    withAttributes: titleAttrs
+)
+NSString(string: "Drag RackTray into Applications to install").draw(
+    in: NSRect(x: 0, y: logicalH - 82, width: logicalW, height: 22),
+    withAttributes: subtitleAttrs
+)
+NSString(string: "v\(version) · Universal (Apple Silicon & Intel) · macOS 15+").draw(
+    in: NSRect(x: 0, y: logicalH - visibleH + 34, width: logicalW, height: 20),
+    withAttributes: footerAttrs
+)
+
+NSGraphicsContext.restoreGraphicsState()
+
+guard let pngData = rep.representation(using: .png, properties: [:]) else {
+    fatalError("Failed to encode PNG")
+}
+try pngData.write(to: URL(fileURLWithPath: outPath))
+print("Generated DMG background: \(outPath) (\(pngData.count) bytes)")
+SWIFT
+
+# Create writable DMG
+hdiutil create -volname "${APP_NAME}" \
+    -srcfolder "${DMG_CONTENT}" \
+    -ov -format UDRW \
+    -fs HFS+ \
+    "${RW_DMG}" >/dev/null
+
+# Attach writable DMG to configure Finder window layout, background image, and icon positions
+ATTACH_OUTPUT="$(hdiutil attach -readwrite -noverify -noautoopen "${RW_DMG}")"
+MOUNT_POINT="$(echo "${ATTACH_OUTPUT}" | awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
+
+if [[ -n "${MOUNT_POINT}" && -d "${MOUNT_POINT}" ]]; then
+    # Enable custom volume icon flag if SetFile is available
+    if command -v SetFile >/dev/null 2>&1; then
+        SetFile -a C "${MOUNT_POINT}" 2>/dev/null || true
+    fi
+
+    # Apply Finder layout (gracefully continues if Finder AppleEvent automation is unavailable)
+    osascript << APPLESCRIPT || echo "Note: Finder layout scripting skipped (headless/sandbox); DMG contents intact."
+tell application "Finder"
+    tell disk "${APP_NAME}"
+        open
+        set current view of container window to icon view
+        set toolbar visible of container window to false
+        set statusbar visible of container window to false
+        try
+            set pathbar visible of container window to false
+        end try
+        set the bounds of container window to {160, 140, 820, 588}
+        set viewOptions to the icon view options of container window
+        set arrangement of viewOptions to not arranged
+        set icon size of viewOptions to 108
+        set text size of viewOptions to 13
+        set background picture of viewOptions to file ".background:background.png"
+        set position of item "${APP_NAME}.app" of container window to {175, 212}
+        set position of item "Applications" of container window to {485, 212}
+        close
+        open
+        update without registering applications
+        delay 2
+        close
+    end tell
+end tell
+APPLESCRIPT
+
+    sync
+    hdiutil detach "${MOUNT_POINT}" -quiet || hdiutil detach "${MOUNT_POINT}" -force -quiet
+    MOUNT_POINT=""
+fi
+
+# Convert to compressed read-only DMG
+hdiutil convert "${RW_DMG}" -format UDZO -imagekey zlib-level=9 -o "${DMG_PATH}" >/dev/null
+(cd "${DIST_DIR}" && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256")
 
 echo "Architectures: $(lipo -archs "${MACOS_DIR}/${APP_NAME}")"
 echo "Created bundle: ${APP_BUNDLE}"
-echo "Created release zip: ${ZIP_PATH}"
-cat "${ZIP_PATH}.sha256"
+echo "Created release DMG: ${DMG_PATH}"
+cat "${DMG_PATH}.sha256"

@@ -12,9 +12,16 @@ public struct SettingsView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                proxmoxSettingsCard
-                ripperSettingsCard
-                offloadSettingsCard
+                modulesSettingsCard
+                if viewModel.settings.showProxmoxModule {
+                    proxmoxSettingsCard
+                }
+                if viewModel.settings.showRipperModule || viewModel.settings.showHandBrakeModule {
+                    ripperSettingsCard
+                }
+                if viewModel.settings.showBackupModule {
+                    offloadSettingsCard
+                }
                 generalSettingsCard
 
                 if let banner = viewModel.settingsBannerMessage {
@@ -57,6 +64,36 @@ public struct SettingsView: View {
                 .padding(.top, 2)
             }
             .padding(.bottom, 6)
+        }
+    }
+
+    // MARK: - Visible Modules
+
+    private var modulesSettingsCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeaderRow(title: "Visible Modules", systemImage: "square.grid.2x2", tint: .accentColor)
+
+                Toggle("Proxmox VE Node Status", isOn: $viewModel.settings.showProxmoxModule)
+                    .font(.system(size: 11))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+
+                Toggle("ARM Disc Ripper", isOn: $viewModel.settings.showRipperModule)
+                    .font(.system(size: 11))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+
+                Toggle("HandBrake Server", isOn: $viewModel.settings.showHandBrakeModule)
+                    .font(.system(size: 11))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+
+                Toggle("One-Way Folder Backup (rsync)", isOn: $viewModel.settings.showBackupModule)
+                    .font(.system(size: 11))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+            }
         }
     }
 
@@ -139,7 +176,7 @@ public struct SettingsView: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 8) {
                 SectionHeaderRow(
-                    title: viewModel.settings.handBrake.enabled ? "ARM Ripper" : "Disc Ripper (ARM / HandBrake)",
+                    title: "ARM Ripper & HandBrake",
                     systemImage: "opticaldisc",
                     tint: .indigo
                 )
@@ -346,13 +383,13 @@ public struct SettingsView: View {
         .background(.indigo.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
-    // MARK: - Offload Settings
+    // MARK: - One-Way Folder Backup Settings
 
     private var offloadSettingsCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 8) {
                 SectionHeaderRow(
-                    title: "Music / Project Offload",
+                    title: "Folder Backup (rsync)",
                     systemImage: "arrow.up.forward.app.fill",
                     tint: .teal,
                     trailingText: "No --delete"
@@ -360,7 +397,7 @@ public struct SettingsView: View {
 
                 labeledField("Local Source Folder") {
                     HStack(spacing: 6) {
-                        TextField("~/Music/Projects", text: $viewModel.settings.offload.sourcePath)
+                        TextField("~/Documents/Projects", text: $viewModel.settings.offload.sourcePath)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11, design: .monospaced))
                         Button("Choose…") {
@@ -383,7 +420,7 @@ public struct SettingsView: View {
 
                 if viewModel.settings.offload.targetType == .ssh {
                     labeledField("SSH Destination (user@host:/remote/path/)") {
-                        TextField("logan@nas.local:/mnt/tank/music/", text: $viewModel.settings.offload.destinationTarget)
+                        TextField("user@nas.local:/mnt/tank/backups/", text: $viewModel.settings.offload.destinationTarget)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11, design: .monospaced))
                     }
@@ -405,7 +442,7 @@ public struct SettingsView: View {
                 } else {
                     labeledField("Mounted SMB Destination Folder") {
                         HStack(spacing: 6) {
-                            TextField("/Volumes/Media/Music/", text: $viewModel.settings.offload.destinationTarget)
+                            TextField("/Volumes/Backups/Folder/", text: $viewModel.settings.offload.destinationTarget)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11, design: .monospaced))
                             Button("Choose…") {
@@ -419,7 +456,7 @@ public struct SettingsView: View {
                     }
                 }
 
-                Toggle("Notify when offload completes", isOn: $viewModel.settings.notifyOnOffloadCompletion)
+                Toggle("Notify when backup completes", isOn: $viewModel.settings.notifyOnOffloadCompletion)
                     .font(.system(size: 11))
                     .toggleStyle(.switch)
                     .controlSize(.mini)
@@ -447,6 +484,25 @@ public struct SettingsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 SectionHeaderRow(title: "General", systemImage: "slider.horizontal.3", tint: .secondary)
 
+                VStack(alignment: .leading, spacing: 3) {
+                    Toggle(
+                        "Start RackTray at Login",
+                        isOn: Binding(
+                            get: { viewModel.startAtLogin },
+                            set: { viewModel.setStartAtLogin($0) }
+                        )
+                    )
+                    .font(.system(size: 11.5))
+                    .toggleStyle(.checkbox)
+                    .disabled(!viewModel.isLoginItemAvailable)
+
+                    if let note = viewModel.loginItemFeedback {
+                        Text(note)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 HStack {
                     Text("Poll Interval")
                         .font(.system(size: 11.5))
@@ -470,6 +526,40 @@ public struct SettingsView: View {
                     .onChange(of: viewModel.settings.demoModeEnabled) { _, _ in
                         Task { await viewModel.refreshAll() }
                     }
+
+                Divider()
+                    .opacity(0.4)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("PERSISTENT CONFIG FILE")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    Text(viewModel.configDisplayPath)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            viewModel.revealConfigInFinder()
+                        } label: {
+                            Label("Reveal Config", systemImage: "folder")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            viewModel.resetPopoverDimensions()
+                        } label: {
+                            Label("Auto-Fit Popover", systemImage: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
             }
         }
     }
@@ -486,6 +576,8 @@ public struct SettingsView: View {
     }
 
     private func pickPath(directoriesOnly: Bool) -> String? {
+        viewModel.onModalPickerStateChange?(true)
+        defer { viewModel.onModalPickerStateChange?(false) }
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.canChooseDirectories = directoriesOnly

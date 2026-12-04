@@ -1,34 +1,288 @@
 import AppKit
+import Observation
+import RackTrayCore
 import SwiftUI
 
-final class RackTrayAppDelegate: NSObject, NSApplicationDelegate {
+@MainActor
+final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    let viewModel = HUDViewModel()
+
+    private var statusItem: NSStatusItem!
+    private var popover: NSPopover!
+    private var hostingController: NSHostingController<PopoverRootView>!
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Keep the app strictly in the macOS menu bar with no Dock icon
+        // Keep RackTray strictly in the macOS menu bar with no Dock icon
         NSApplication.shared.setActivationPolicy(.accessory)
+
+        setupPopover()
+        setupStatusItem()
+        wireViewModelCallbacks()
+
+        viewModel.startMonitoring()
+        observeMenuBarAppearance()
+    }
+
+    // MARK: - Setup
+
+    private func setupPopover() {
+        let rootView = PopoverRootView(viewModel: viewModel)
+        hostingController = NSHostingController(rootView: rootView)
+        hostingController.sizingOptions = []
+
+        popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
+        popover.contentViewController = hostingController
+        popover.contentSize = initialPopoverSize()
+    }
+
+    private func setupStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        guard let button = statusItem.button else { return }
+
+        button.target = self
+        button.action = #selector(handleStatusItemClick(_:))
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        button.imagePosition = .imageLeading
+        updateStatusButton()
+    }
+
+    private func wireViewModelCallbacks() {
+        viewModel.onPopoverSizeChange = { [weak self] size in
+            self?.applyPopoverSize(size)
+        }
+        viewModel.onGetCurrentPopoverSize = { [weak self] in
+            guard let self else { return CGSize(width: 412, height: 640) }
+            return self.popover.contentSize
+        }
+        viewModel.onRequestAutoFit = { [weak self] in
+            self?.autoFitPopoverIfNeeded(force: false)
+        }
+        viewModel.onResetPopoverSize = { [weak self] in
+            self?.resetPopoverSize()
+        }
+        viewModel.onModalPickerStateChange = { [weak self] isOpen in
+            // Prevent the transient popover from closing while NSOpenPanel is presented
+            self?.popover.behavior = isOpen ? .applicationDefined : .transient
+        }
+    }
+
+    // MARK: - Reactive Menu Bar Icon & Auto-Fit Observation
+
+    private func observeMenuBarAppearance() {
+        withObservationTracking {
+            _ = viewModel.menuBarSymbolName
+            _ = viewModel.menuBarBadgeText
+            _ = viewModel.activeTab
+            _ = viewModel.showAllContainers
+            _ = viewModel.showRsyncLog
+            _ = viewModel.settings.showProxmoxModule
+            _ = viewModel.settings.showRipperModule
+            _ = viewModel.settings.showHandBrakeModule
+            _ = viewModel.settings.showBackupModule
+            _ = viewModel.settings.handBrake.enabled
+            _ = viewModel.proxmoxSnapshot
+            _ = viewModel.ripperSnapshot
+            _ = viewModel.handBrakeSnapshot
+            _ = viewModel.offloadState
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.updateStatusButton()
+                if self.popover.isShown && self.viewModel.settings.popoverHeight == 0 {
+                    // Yield one runloop tick so SwiftUI finishes laying out updated views before measuring
+                    try? await Task.sleep(for: .milliseconds(30))
+                    self.autoFitPopoverIfNeeded(force: false)
+                }
+                self.observeMenuBarAppearance()
+            }
+        }
+    }
+
+    private func updateStatusButton() {
+        guard let button = statusItem?.button else { return }
+        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+        let image = NSImage(
+            systemSymbolName: viewModel.menuBarSymbolName,
+            accessibilityDescription: "RackTray"
+        )?.withSymbolConfiguration(symbolConfig)
+        image?.isTemplate = true
+        button.image = image
+
+        if let badge = viewModel.menuBarBadgeText {
+            button.title = " \(badge)"
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        } else {
+            button.title = ""
+        }
+    }
+
+    // MARK: - Status Item Click & Right-Click Context Menu
+
+    @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
+        guard let event = NSApp.currentEvent else {
+            togglePopover()
+            return
+        }
+
+        let isRightClick = event.type == .rightMouseUp ||
+            (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
+
+        if isRightClick {
+            if popover.isShown {
+                popover.performClose(nil)
+            }
+            showContextMenu()
+        } else {
+            togglePopover()
+        }
+    }
+
+    private func showContextMenu() {
+        let menu = NSMenu()
+
+        let openItem = NSMenuItem(title: "Open RackTray", action: #selector(menuOpenHUD), keyEquivalent: "")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let refreshItem = NSMenuItem(title: "Refresh Now", action: #selector(menuRefreshNow), keyEquivalent: "r")
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        let resetSizeItem = NSMenuItem(title: "Reset Popover Size", action: #selector(menuResetSize), keyEquivalent: "")
+        resetSizeItem.target = self
+        menu.addItem(resetSizeItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "Quit RackTray", action: #selector(menuQuit), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+        // Clear menu immediately after pop-up so left-clicks continue opening the popover
+        statusItem.menu = nil
+    }
+
+    @objc private func menuOpenHUD() {
+        viewModel.activeTab = .dashboard
+        showPopover()
+    }
+
+    @objc private func menuRefreshNow() {
+        Task { await viewModel.refreshAll() }
+    }
+
+    @objc private func menuOpenSettings() {
+        viewModel.activeTab = .settings
+        showPopover()
+    }
+
+    @objc private func menuResetSize() {
+        resetPopoverSize()
+    }
+
+    @objc private func menuQuit() {
+        NSApplication.shared.terminate(nil)
+    }
+
+    // MARK: - Popover Presentation & Sizing
+
+    private func togglePopover() {
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            showPopover()
+        }
+    }
+
+    private func showPopover() {
+        guard let button = statusItem.button else { return }
+        if !popover.isShown {
+            autoFitPopoverIfNeeded(force: false)
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            NSApp.activate(ignoringOtherApps: true)
+            // Measure again once attached to its screen so auto-fit is pixel-accurate
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(30))
+                self?.autoFitPopoverIfNeeded(force: false)
+            }
+        }
+    }
+
+    private var maxScreenSafeHeight: CGFloat {
+        let screen = statusItem?.button?.window?.screen ?? NSScreen.main
+        let visibleHeight = screen?.visibleFrame.height ?? 900
+        return max(480, min(920, visibleHeight - 72))
+    }
+
+    private func initialPopoverSize() -> NSSize {
+        let width = CGFloat(min(max(viewModel.settings.popoverWidth, 380), 620))
+        let maxH = maxScreenSafeHeight
+        if viewModel.settings.popoverHeight > 0 {
+            let height = CGFloat(min(max(viewModel.settings.popoverHeight, 380), Double(maxH)))
+            return NSSize(width: width, height: height)
+        }
+        return NSSize(width: width, height: min(720, maxH))
+    }
+
+    private func applyPopoverSize(_ requested: CGSize) {
+        let maxH = maxScreenSafeHeight
+        let clampedW = min(max(requested.width, 380), 620)
+        let clampedH = min(max(requested.height, 380), maxH)
+        popover.contentSize = NSSize(width: clampedW, height: clampedH)
+    }
+
+    private func autoFitPopoverIfNeeded(force: Bool) {
+        let maxH = maxScreenSafeHeight
+        let width = CGFloat(min(max(viewModel.settings.popoverWidth, 380), 620))
+
+        if !force && viewModel.settings.popoverHeight > 0 {
+            let clampedH = CGFloat(min(max(viewModel.settings.popoverHeight, 380), Double(maxH)))
+            popover.contentSize = NSSize(width: width, height: clampedH)
+            return
+        }
+
+        if viewModel.activeTab == .settings {
+            popover.contentSize = NSSize(width: width, height: min(700, maxH))
+            return
+        }
+
+        // Measure the SwiftUI content's natural height at the current width so everything fits without scrolling
+        let measured = hostingController.sizeThatFits(in: CGSize(width: width, height: maxH))
+        let idealHeight: CGFloat
+        if measured.height > 120 {
+            idealHeight = min(max(measured.height, 260), maxH)
+        } else {
+            idealHeight = min(720, maxH)
+        }
+        popover.contentSize = NSSize(width: width, height: idealHeight)
+    }
+
+    private func resetPopoverSize() {
+        viewModel.resetPopoverDimensions()
+        autoFitPopoverIfNeeded(force: true)
     }
 }
 
 @main
 struct RackTrayApp: App {
     @NSApplicationDelegateAdaptor(RackTrayAppDelegate.self) private var appDelegate
-    private let viewModel = HUDViewModel()
 
     var body: some Scene {
-        MenuBarExtra {
-            PopoverRootView(viewModel: viewModel)
-                .onAppear {
-                    viewModel.startMonitoring()
-                }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: viewModel.menuBarSymbolName)
-                if let badge = viewModel.menuBarBadgeText {
-                    Text(badge)
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                }
-            }
+        // Menu bar UI is managed directly by RackTrayAppDelegate via NSStatusItem + NSPopover
+        // (enabling native right-click context menu & true NSPopover window resizing).
+        Settings {
+            EmptyView()
         }
-        .menuBarExtraStyle(.window)
     }
 }

@@ -15,7 +15,7 @@ public struct OffloadSectionView: View {
                     Image(systemName: "arrow.up.forward.app.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.teal)
-                    Text("Music / Project Offload")
+                    Text("Folder Backup")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     Text("One-Way · No --delete")
@@ -77,7 +77,7 @@ public struct OffloadSectionView: View {
                     Button {
                         viewModel.startOffload()
                     } label: {
-                        Label("Offload", systemImage: "paperplane.fill")
+                        Label("Back Up", systemImage: "paperplane.fill")
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .buttonStyle(.borderedProminent)
@@ -220,7 +220,7 @@ public struct OffloadSectionView: View {
     private var unconfiguredRow: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Configure One-Way Rsync")
+                Text("Configure One-Way Folder Backup")
                     .font(.system(size: 11.5, weight: .semibold))
                 Text("Pick a local folder and SSH or SMB destination in Settings.")
                     .font(.system(size: 10.5))

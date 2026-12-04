@@ -1,33 +1,84 @@
+import AppKit
 import SwiftUI
+
+private typealias ViewState<Value> = SwiftUI.State<Value>
 
 public struct PopoverRootView: View {
     @Bindable var viewModel: HUDViewModel
+
+    @ViewState private var dragStartMouse: NSPoint?
+    @ViewState private var dragStartSize: CGSize?
+    @ViewState private var isDraggingResize = false
 
     public init(viewModel: HUDViewModel) {
         self.viewModel = viewModel
     }
 
     public var body: some View {
-        VStack(spacing: 10) {
-            topBar
+        ZStack(alignment: .bottomTrailing) {
+            VStack(spacing: 10) {
+                topBar
 
-            if viewModel.activeTab == .dashboard {
-                ScrollView {
-                    VStack(spacing: 10) {
+                if viewModel.activeTab == .dashboard {
+                    dashboardContent
+                } else {
+                    SettingsView(viewModel: viewModel)
+                }
+            }
+            .padding(12)
+            .padding(.bottom, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            resizeGrip
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var dashboardContent: some View {
+        if viewModel.settings.hasAnyVisibleModule {
+            ScrollView {
+                VStack(spacing: 10) {
+                    if viewModel.settings.showProxmoxModule {
                         ProxmoxSectionView(viewModel: viewModel)
+                    }
+                    if viewModel.settings.showRipperModule {
                         RipperSectionView(viewModel: viewModel)
+                    }
+                    if viewModel.settings.handBrake.enabled && viewModel.settings.showHandBrakeModule {
+                        HandBrakeSectionView(viewModel: viewModel)
+                    }
+                    if viewModel.settings.showBackupModule {
                         OffloadSectionView(viewModel: viewModel)
                     }
-                    .padding(.bottom, 4)
                 }
-            } else {
-                SettingsView(viewModel: viewModel)
+                .padding(.bottom, 4)
+            }
+            .scrollIndicators(.automatic)
+            // Disable fixedSize while actively dragging so even the very first drag resizes smoothly
+            .fixedSize(
+                horizontal: false,
+                vertical: !isDraggingResize && viewModel.settings.popoverHeight == 0 && !viewModel.showAllContainers
+            )
+        } else {
+            GlassCard {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("All modules are hidden")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Enable Proxmox, Disc Ripper, or Folder Backup in Settings.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Settings") {
+                        viewModel.activeTab = .settings
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
             }
         }
-        .padding(12)
-        .frame(width: 396)
-        .frame(minHeight: 340, maxHeight: 620)
-        .background(popoverBackground)
     }
 
     private var topBar: some View {
@@ -50,7 +101,7 @@ public struct PopoverRootView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("RackTray")
                     .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                Text(viewModel.activeTab == .dashboard ? "Homelab & Media Ripper HUD" : "Preferences & Credentials")
+                Text(viewModel.activeTab == .dashboard ? "Homelab & Media Pipeline HUD" : "Preferences & Credentials")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
@@ -87,14 +138,51 @@ public struct PopoverRootView: View {
         .padding(.bottom, 2)
     }
 
-    @ViewBuilder
-    private var popoverBackground: some View {
-        if #available(macOS 26.0, *) {
-            Color.clear
-                .background(.ultraThinMaterial)
-        } else {
-            Rectangle()
-                .fill(.regularMaterial)
-        }
+    /// Resizes the native NSPopover window itself using absolute screen coordinates (`NSEvent.mouseLocation`)
+    /// so there is zero coordinate-space feedback or content clipping.
+    private var resizeGrip: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 8.5, weight: .bold))
+            .rotationEffect(.degrees(-45))
+            .foregroundStyle(.secondary.opacity(0.6))
+            .frame(width: 20, height: 20)
+            .contentShape(Rectangle())
+            .help("Drag to resize window · Double-click to auto-fit")
+            .onTapGesture(count: 2) {
+                viewModel.onResetPopoverSize?()
+            }
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { _ in
+                        let mouse = NSEvent.mouseLocation
+                        if dragStartMouse == nil {
+                            isDraggingResize = true
+                            dragStartMouse = mouse
+                            dragStartSize = viewModel.onGetCurrentPopoverSize?()
+                                ?? CGSize(width: viewModel.settings.popoverWidth, height: max(viewModel.settings.popoverHeight, 640))
+                        }
+                        guard let startMouse = dragStartMouse, let startSize = dragStartSize else { return }
+                        // Screen coordinates: +x goes right; -y goes down (so moving cursor down increases popover height)
+                        let dx = mouse.x - startMouse.x
+                        let dy = startMouse.y - mouse.y
+                        let newWidth = min(max(startSize.width + dx, 380), 620)
+                        let newHeight = min(max(startSize.height + dy, 380), 920)
+                        viewModel.onPopoverSizeChange?(CGSize(width: newWidth, height: newHeight))
+                    }
+                    .onEnded { _ in
+                        if let startMouse = dragStartMouse, let startSize = dragStartSize {
+                            let mouse = NSEvent.mouseLocation
+                            let dx = mouse.x - startMouse.x
+                            let dy = startMouse.y - mouse.y
+                            let finalW = min(max(startSize.width + dx, 380), 620)
+                            let finalH = min(max(startSize.height + dy, 380), 920)
+                            viewModel.savePopoverDimensions(width: Double(finalW), height: Double(finalH))
+                        }
+                        dragStartMouse = nil
+                        dragStartSize = nil
+                        isDraggingResize = false
+                    }
+            )
+            .padding(3)
     }
 }

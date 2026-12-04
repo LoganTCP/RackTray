@@ -13,6 +13,16 @@ public struct NotificationDeliveryResult: Sendable, Equatable {
     }
 }
 
+/// Ensures macOS displays notification banners & plays sound even when RackTray's popover is active in the foreground.
+private final class ForegroundNotificationDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+}
+
 /// Sends native macOS notifications via `UNUserNotificationCenter` when running inside a `.app` bundle,
 /// and safely falls back to native macOS `osascript` notifications when executed directly via `swift run`
 /// (avoiding `UNUserNotificationCenter.current()`'s `bundleProxyForCurrentProcess is nil` crash).
@@ -22,14 +32,21 @@ public actor NotificationService {
         Bundle.main.bundleIdentifier != nil
     }
 
+    private let foregroundDelegate = ForegroundNotificationDelegate()
+    private var hasConfiguredDelegate = false
     private var hasRequestedAuthorization = false
 
     public init() {}
 
     public func requestPermissionIfPossible() async {
-        guard Self.isRunningInsideAppBundle, !hasRequestedAuthorization else { return }
-        hasRequestedAuthorization = true
+        guard Self.isRunningInsideAppBundle else { return }
         let center = UNUserNotificationCenter.current()
+        if !hasConfiguredDelegate {
+            center.delegate = foregroundDelegate
+            hasConfiguredDelegate = true
+        }
+        guard !hasRequestedAuthorization else { return }
+        hasRequestedAuthorization = true
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
@@ -52,9 +69,38 @@ public actor NotificationService {
         body: String
     ) async -> NotificationDeliveryResult {
         let center = UNUserNotificationCenter.current()
-        if !hasRequestedAuthorization {
+        if !hasConfiguredDelegate {
+            center.delegate = foregroundDelegate
+            hasConfiguredDelegate = true
+        }
+
+        let currentSettings = await center.notificationSettings()
+        var authorized = currentSettings.authorizationStatus == .authorized ||
+            currentSettings.authorizationStatus == .provisional
+
+        if currentSettings.authorizationStatus == .notDetermined {
             hasRequestedAuthorization = true
-            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+            do {
+                authorized = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+            } catch {
+                // Ad-hoc / non-Applications launch can occasionally reject UNUserNotificationCenter; fall back cleanly.
+                return await deliverViaAppleScriptFallback(
+                    title: title,
+                    subtitle: subtitle,
+                    body: body,
+                    reasonPrefix: "Fallback used (\(error.localizedDescription))"
+                )
+            }
+        }
+
+        guard authorized else {
+            let fallback = await deliverViaAppleScriptFallback(
+                title: title,
+                subtitle: subtitle,
+                body: body,
+                reasonPrefix: "Enable RackTray in System Settings → Notifications (used fallback)"
+            )
+            return fallback
         }
 
         let content = UNMutableNotificationContent()
@@ -76,18 +122,23 @@ public actor NotificationService {
             return NotificationDeliveryResult(
                 usedUserNotificationCenter: true,
                 delivered: true,
-                detail: "Delivered via UNUserNotificationCenter"
+                detail: "Delivered via macOS Notification Center"
             )
         } catch {
-            // Fall back if notifications were denied or unavailable
-            return await deliverViaAppleScriptFallback(title: title, subtitle: subtitle, body: body)
+            return await deliverViaAppleScriptFallback(
+                title: title,
+                subtitle: subtitle,
+                body: body,
+                reasonPrefix: "Fallback used (\(error.localizedDescription))"
+            )
         }
     }
 
     private func deliverViaAppleScriptFallback(
         title: String,
         subtitle: String,
-        body: String
+        body: String,
+        reasonPrefix: String? = nil
     ) async -> NotificationDeliveryResult {
         let script = """
         on run argv
@@ -114,13 +165,13 @@ public actor NotificationService {
                     continuation.resume(returning: NotificationDeliveryResult(
                         usedUserNotificationCenter: false,
                         delivered: true,
-                        detail: "Delivered via macOS Notification fallback (swift run mode)"
+                        detail: reasonPrefix ?? "Delivered via macOS Notification fallback"
                     ))
                 } else {
                     continuation.resume(returning: NotificationDeliveryResult(
                         usedUserNotificationCenter: false,
                         delivered: false,
-                        detail: "Notification fallback exited with status \(proc.terminationStatus)"
+                        detail: "Notification delivery failed (exit \(proc.terminationStatus)). Check System Settings → Notifications."
                     ))
                 }
             }

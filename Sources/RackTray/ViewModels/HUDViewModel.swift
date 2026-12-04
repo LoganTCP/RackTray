@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import RackTrayCore
@@ -54,6 +55,19 @@ public final class HUDViewModel {
 
     public var notificationTestFeedback: String?
 
+    // MARK: - Login Item State
+
+    public var startAtLogin: Bool = false
+    public var loginItemFeedback: String?
+
+    // MARK: - Popover Host Callbacks (wired by RackTrayAppDelegate)
+
+    public var onPopoverSizeChange: ((CGSize) -> Void)?
+    public var onGetCurrentPopoverSize: (() -> CGSize)?
+    public var onRequestAutoFit: (() -> Void)?
+    public var onResetPopoverSize: (() -> Void)?
+    public var onModalPickerStateChange: ((Bool) -> Void)?
+
     // MARK: - Services
 
     private let settingsStore: SettingsStore
@@ -62,6 +76,7 @@ public final class HUDViewModel {
     private let handBrakeService = HandBrakeMonitorService()
     private let offloadService = RsyncOffloadService()
     private let notificationService = NotificationService()
+    private let loginItemService = LoginItemService()
 
     private var pollingTask: Task<Void, Never>?
     private var offloadTask: Task<Void, Never>?
@@ -72,34 +87,89 @@ public final class HUDViewModel {
         self.proxmoxTokenSecret = (try? settingsStore.loadProxmoxTokenSecret()) ?? ""
         self.ripperAPIKey = (try? settingsStore.loadRipperAPIKey()) ?? ""
         self.handBrakeAPIKey = (try? settingsStore.loadHandBrakeAPIKey()) ?? ""
+        self.startAtLogin = loginItemService.isEnabled
+        self.loginItemFeedback = loginItemService.statusNote
+    }
+
+    public var isLoginItemAvailable: Bool {
+        loginItemService.isAvailable
+    }
+
+    public var configFileURL: URL {
+        settingsStore.configFileURL
+    }
+
+    public var configDisplayPath: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let path = settingsStore.configFileURL.path
+        if path.hasPrefix(home) {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
+
+    public func revealConfigInFinder() {
+        // Ensure config.json exists before revealing
+        if !FileManager.default.fileExists(atPath: settingsStore.configFileURL.path) {
+            try? settingsStore.saveSettings(settings)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        NSWorkspace.shared.activateFileViewerSelecting([settingsStore.configFileURL])
+    }
+
+    public func setStartAtLogin(_ enabled: Bool) {
+        do {
+            try loginItemService.setEnabled(enabled)
+            startAtLogin = loginItemService.isEnabled
+            loginItemFeedback = loginItemService.statusNote
+        } catch {
+            startAtLogin = loginItemService.isEnabled
+            loginItemFeedback = error.localizedDescription
+        }
+    }
+
+    public func savePopoverDimensions(width: Double, height: Double) {
+        let clampedW = min(max(width, 380), 620)
+        let clampedH = min(max(height, 380), 920)
+        settings.popoverWidth = clampedW
+        settings.popoverHeight = clampedH
+        onPopoverSizeChange?(CGSize(width: clampedW, height: clampedH))
+        try? settingsStore.saveSettings(settings)
+    }
+
+    public func resetPopoverDimensions() {
+        settings.popoverWidth = 412.0
+        settings.popoverHeight = 0.0
+        try? settingsStore.saveSettings(settings)
+        onRequestAutoFit?()
     }
 
     // MARK: - Computed Menu Bar State
 
     public var menuBarSymbolName: String {
-        if offloadState.isRunning {
+        if settings.showBackupModule, offloadState.isRunning {
             return "arrow.triangle.2.circlepath.circle.fill"
         }
-        if let rip = ripperSnapshot?.primaryJob, rip.stage.isActive {
+        if settings.showRipperModule, let rip = ripperSnapshot?.primaryJob, rip.stage.isActive {
             return "opticaldisc.fill"
         }
-        if settings.handBrake.enabled, let hb = handBrakeSnapshot?.primaryJob, hb.stage.isActive {
+        if settings.showHandBrakeModule, settings.handBrake.enabled, let hb = handBrakeSnapshot?.primaryJob, hb.stage.isActive {
             return "film.fill"
         }
-        if proxmoxSnapshot?.hasZFSAlert == true {
+        if settings.showProxmoxModule, proxmoxSnapshot?.hasZFSAlert == true {
             return "exclamationmark.triangle.fill"
         }
         return "server.rack"
     }
 
     public var menuBarBadgeText: String? {
-        if case .running(let progress) = offloadState, let pct = progress.filePercent {
+        if settings.showBackupModule, case .running(let progress) = offloadState, let pct = progress.filePercent {
             return "\(Int(pct.rounded()))%"
         }
-        if let rip = ripperSnapshot?.primaryJob, rip.stage.isActive, let pct = rip.progressPercent {
+        if settings.showRipperModule, let rip = ripperSnapshot?.primaryJob, rip.stage.isActive, let pct = rip.progressPercent {
             return "\(Int(pct.rounded()))%"
         }
-        if settings.handBrake.enabled, let hb = handBrakeSnapshot?.primaryJob, hb.stage.isActive, let pct = hb.progressPercent {
+        if settings.showHandBrakeModule, settings.handBrake.enabled, let hb = handBrakeSnapshot?.primaryJob, hb.stage.isActive, let pct = hb.progressPercent {
             return "\(Int(pct.rounded()))%"
         }
         return nil
@@ -139,6 +209,7 @@ public final class HUDViewModel {
     }
 
     public func refreshProxmox() async {
+        guard settings.showProxmoxModule else { return }
         if settings.demoModeEnabled {
             applyDemoData()
             return
@@ -171,6 +242,7 @@ public final class HUDViewModel {
     }
 
     public func refreshRipper() async {
+        guard settings.showRipperModule else { return }
         if settings.demoModeEnabled {
             applyDemoData()
             return
@@ -212,6 +284,7 @@ public final class HUDViewModel {
     }
 
     public func refreshHandBrake() async {
+        guard settings.showHandBrakeModule else { return }
         if settings.demoModeEnabled {
             applyDemoData()
             return
@@ -263,7 +336,7 @@ public final class HUDViewModel {
             try settingsStore.saveRipperAPIKey(ripperAPIKey)
             try settingsStore.saveHandBrakeAPIKey(handBrakeAPIKey)
             settingsBannerIsError = false
-            settingsBannerMessage = "Settings saved to UserDefaults & Keychain."
+            settingsBannerMessage = "Settings saved to config.json & Keychain."
             Task {
                 await ripperService.resetTracking()
                 await handBrakeService.resetTracking()
@@ -361,8 +434,8 @@ public final class HUDViewModel {
                         if notify {
                             Task {
                                 _ = await self.notificationService.sendNotification(
-                                    title: "RackTray — Offload Complete",
-                                    subtitle: "One-Way Rsync Backup",
+                                    title: "RackTray — Backup Complete",
+                                    subtitle: "One-Way Folder Backup",
                                     body: summary
                                 )
                             }

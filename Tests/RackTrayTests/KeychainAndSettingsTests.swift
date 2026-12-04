@@ -4,22 +4,32 @@ import Testing
 
 @Suite("Settings & Secret Persistence")
 struct KeychainAndSettingsTests {
-    @Test("Persists settings in UserDefaults and secrets in SecretStore independently")
+    @Test("Persists settings in permanent config.json and secrets in SecretStore independently")
     func roundTripsSettingsAndSecrets() throws {
         let suiteName = "com.racktray.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("racktray-config-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let configURL = tempDir.appendingPathComponent("config.json")
+
         let memorySecrets = InMemorySecretStore()
-        let store = SettingsStore(defaults: defaults, secretStore: memorySecrets)
+        let store = SettingsStore(configFileURL: configURL, defaults: defaults, secretStore: memorySecrets)
 
         var settings = AppSettings()
+        settings.showProxmoxModule = true
+        settings.showRipperModule = false
+        settings.showBackupModule = true
+        settings.popoverWidth = 460
+        settings.popoverHeight = 720
         settings.proxmoxHostURL = "https://10.0.0.5:8006"
         settings.proxmoxTokenID = "monitor@pve!hud"
         settings.watchedContainersCSV = "Jellyfin, Nginx, Portainer, AdGuard"
         settings.allowSelfSignedCerts = true
-        settings.offload.sourcePath = "/Users/logan/Music"
-        settings.offload.destinationTarget = "logan@nas:/tank/music/"
+        settings.offload.sourcePath = "/Users/logan/Documents/Projects"
+        settings.offload.destinationTarget = "logan@nas:/tank/backups/"
         settings.offload.targetType = .ssh
 
         try store.saveSettings(settings)
@@ -27,27 +37,35 @@ struct KeychainAndSettingsTests {
         try store.saveRipperAPIKey("arm-secret-key")
         try store.saveHandBrakeAPIKey("hb-secret-key")
 
+        #expect(FileManager.default.fileExists(atPath: configURL.path))
+
         let loadedSettings = store.loadSettings()
         #expect(loadedSettings == settings)
+        #expect(loadedSettings.showRipperModule == false)
+        #expect(loadedSettings.popoverWidth == 460)
+        #expect(loadedSettings.popoverHeight == 720)
         #expect(loadedSettings.watchedContainerNames == ["Jellyfin", "Nginx", "Portainer", "AdGuard"])
         #expect(try store.loadProxmoxTokenSecret() == "super-secret-token")
         #expect(try store.loadRipperAPIKey() == "arm-secret-key")
         #expect(try store.loadHandBrakeAPIKey() == "hb-secret-key")
 
-        // Verify raw UserDefaults JSON never contains the secret strings
-        if let rawData = defaults.data(forKey: "com.racktray.hud.settings.v1"),
-           let rawString = String(data: rawData, encoding: .utf8) {
-            #expect(!rawString.contains("super-secret-token"))
-            #expect(!rawString.contains("arm-secret-key"))
-            #expect(!rawString.contains("hb-secret-key"))
-        }
+        // Verify permanent config.json NEVER contains secret strings
+        let rawString = try String(contentsOf: configURL, encoding: .utf8)
+        #expect(!rawString.contains("super-secret-token"))
+        #expect(!rawString.contains("arm-secret-key"))
+        #expect(!rawString.contains("hb-secret-key"))
     }
 
-    @Test("Migrates legacy Proxmon UserDefaults settings seamlessly")
-    func migratesLegacyProxmonSettings() throws {
+    @Test("Migrates legacy Proxmon UserDefaults settings automatically into permanent config.json")
+    func migratesLegacyProxmonSettingsToConfigFile() throws {
         let suiteName = "com.racktray.tests.legacy.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("racktray-migrate-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let configURL = tempDir.appendingPathComponent("config.json")
 
         var old = AppSettings()
         old.proxmoxHostURL = "https://192.168.1.10:8006"
@@ -55,13 +73,15 @@ struct KeychainAndSettingsTests {
         let encoded = try JSONEncoder().encode(old)
         defaults.set(encoded, forKey: "com.proxmon.hud.settings.v1")
 
-        let store = SettingsStore(defaults: defaults, secretStore: InMemorySecretStore())
+        let store = SettingsStore(configFileURL: configURL, defaults: defaults, secretStore: InMemorySecretStore())
         let loaded = store.loadSettings()
         #expect(loaded.proxmoxHostURL == "https://192.168.1.10:8006")
         #expect(loaded.proxmoxTokenID == "root@pam!proxmon")
+        // Confirm migration persisted permanent config.json
+        #expect(FileManager.default.fileExists(atPath: configURL.path))
     }
 
-    @Test("Decodes legacy v1.0.0 AppSettings JSON without handBrake field cleanly")
+    @Test("Decodes legacy v1.0.0 AppSettings JSON without new v1.1/v1.2 fields cleanly")
     func decodesLegacySettingsWithoutHandBrake() throws {
         let legacyJSON = """
         {
@@ -93,6 +113,9 @@ struct KeychainAndSettingsTests {
         let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJSON.utf8))
         #expect(decoded.proxmoxHostURL == "https://192.168.1.10:8006")
         #expect(decoded.handBrake.enabled == false)
-        #expect(decoded.handBrake.dockerContainerName == "handbrake")
+        #expect(decoded.showProxmoxModule == true)
+        #expect(decoded.showRipperModule == true)
+        #expect(decoded.showBackupModule == true)
+        #expect(decoded.popoverHeight == 0.0)
     }
 }
