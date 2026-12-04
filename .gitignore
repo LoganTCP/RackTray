@@ -1,0 +1,19 @@
+# Swift Package Manager build & cache artifacts
+.build/
+.swiftpm/
+Packages/
+Package.resolved
+
+# Packaged macOS app output
+dist/
+
+# macOS Finder metadata
+.DS_Store
+*.swp
+*~
+
+# Xcode / IDE workspace files
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+.vscode/

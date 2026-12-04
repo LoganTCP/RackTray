@@ -1,0 +1,303 @@
+import Foundation
+
+public enum RipperParser {
+    // MARK: - ARM / Generic JSON Endpoint Parsing
+
+    /// Parses JSON returned by Automatic Ripping Machine (e.g. `/json?mode=joblist`) or compatible status endpoints.
+    public static func parseARMJSON(_ data: Data, now: Date = Date()) throws -> [RipJob] {
+        let jsonObject = try JSONSerialization.jsonObject(with: data, options: [])
+        var jobDicts: [[String: Any]] = []
+
+        if let array = jsonObject as? [[String: Any]] {
+            jobDicts = array
+        } else if let root = jsonObject as? [String: Any] {
+            if let resultsArray = root["results"] as? [[String: Any]] {
+                jobDicts = resultsArray
+            } else if let resultsMap = root["results"] as? [String: Any] {
+                for key in resultsMap.keys.sorted() {
+                    if let jobObj = resultsMap[key] as? [String: Any] {
+                        var copy = jobObj
+                        if copy["job_id"] == nil && copy["id"] == nil {
+                            copy["job_id"] = key
+                        }
+                        jobDicts.append(copy)
+                    }
+                }
+            } else if let jobsArray = root["jobs"] as? [[String: Any]] {
+                jobDicts = jobsArray
+            } else if root["title"] != nil || root["status"] != nil || root["stage"] != nil || root["progress"] != nil {
+                jobDicts = [root]
+            }
+        }
+
+        return jobDicts.compactMap { parseARMJobDict($0, now: now) }
+    }
+
+    private static func parseARMJobDict(_ dict: [String: Any], now: Date) -> RipJob? {
+        let rawID = stringValue(dict["job_id"])
+            ?? stringValue(dict["id"])
+            ?? stringValue(dict["crc_id"])
+            ?? stringValue(dict["devpath"])
+            ?? UUID().uuidString
+
+        let title = firstNonEmpty(
+            stringValue(dict["title"]),
+            stringValue(dict["title_auto"]),
+            stringValue(dict["label"]),
+            stringValue(dict["name"]),
+            stringValue(dict["devpath"])
+        ) ?? "Disc Job #\(rawID)"
+
+        let discType = firstNonEmpty(
+            stringValue(dict["disctype"]),
+            stringValue(dict["video_type"]),
+            stringValue(dict["media_type"])
+        )?.uppercased()
+
+        let rawStatus = stringValue(dict["status"]) ?? ""
+        let rawStage = stringValue(dict["stage"]) ?? ""
+        let combinedStageText = "\(rawStatus) \(rawStage)".trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let progress = parseNumericPercent(
+            dict["progress"] ?? dict["progress_round"] ?? dict["percent"] ?? dict["percentage"]
+        )
+        let fps = parseDouble(dict["fps"])
+        let eta = firstNonEmpty(stringValue(dict["eta"]), stringValue(dict["time_remaining"]))
+
+        let stage = classifyStage(status: rawStatus, stageText: rawStage, progress: progress)
+
+        let detailLine: String?
+        if !rawStage.isEmpty && rawStage.lowercased() != rawStatus.lowercased() {
+            detailLine = rawStage
+        } else if !combinedStageText.isEmpty {
+            detailLine = combinedStageText
+        } else {
+            detailLine = nil
+        }
+
+        return RipJob(
+            id: rawID,
+            title: title,
+            discType: discType,
+            stage: stage,
+            progressPercent: progress,
+            fps: fps,
+            eta: eta,
+            detailLine: detailLine,
+            updatedAt: now
+        )
+    }
+
+    // MARK: - HandBrake / ARM Log File Parsing
+
+    /// Parses tail text from a HandBrakeCLI or Automatic Ripping Machine log file.
+    public static func parseLogContent(_ content: String, sourcePath: String, now: Date = Date()) -> [RipJob] {
+        let normalized = content.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        guard !lines.isEmpty else { return [] }
+
+        let fallbackTitle = URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent
+        var detectedTitle: String?
+        var detectedDiscType: String?
+        var latestProgress: Double?
+        var latestFPS: Double?
+        var latestETA: String?
+        var latestDetail: String?
+        var stage: RipStage = .idle
+
+        let handbrakeRegex = try? NSRegularExpression(
+            pattern: #"Encoding:\s*task\s+\d+\s+of\s+\d+,\s*(\d+(?:\.\d+)?)\s*%(?:\s*\((?:(\d+(?:\.\d+)?)\s*fps)?(?:.*?ETA\s+([0-9hms:]+))?\))?"#,
+            options: [.caseInsensitive]
+        )
+        let titleRegex = try? NSRegularExpression(
+            pattern: #"(?:Disc\s+title|ARM\s+title|Movie\s+title|Ripping\s+title|Title):\s*(.+)$"#,
+            options: [.caseInsensitive]
+        )
+        let outputFileRegex = try? NSRegularExpression(
+            pattern: #"(?:muxing:\s*Opening|Output\s+#0.*to\s+'|Encoding\s+file:)\s*([^\']+)"#,
+            options: [.caseInsensitive]
+        )
+        let genericPercentRegex = try? NSRegularExpression(
+            pattern: #"(\d+(?:\.\d+)?)\s*%"#
+        )
+
+        for line in lines {
+            let lower = line.lowercased()
+
+            if lower.contains("bluray") || lower.contains("blu-ray") || lower.contains("bdmv") {
+                detectedDiscType = "BLU-RAY"
+            } else if lower.contains("dvd") {
+                detectedDiscType = detectedDiscType ?? "DVD"
+            } else if lower.contains("music") || lower.contains("audio cd") {
+                detectedDiscType = detectedDiscType ?? "CD"
+            }
+
+            if let match = titleRegex?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let range = Range(match.range(at: 1), in: line) {
+                let candidate = String(line[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !candidate.isEmpty {
+                    detectedTitle = candidate
+                }
+            } else if detectedTitle == nil,
+                      let match = outputFileRegex?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+                      let range = Range(match.range(at: 1), in: line) {
+                let filePath = String(line[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let base = URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
+                if !base.isEmpty {
+                    detectedTitle = base
+                }
+            }
+
+            // HandBrake encoding progress line
+            if let match = handbrakeRegex?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let pctRange = Range(match.range(at: 1), in: line),
+               let pct = Double(line[pctRange]) {
+                stage = .transcoding
+                latestProgress = min(max(pct, 0), 100)
+                if match.range(at: 2).location != NSNotFound,
+                   let fpsRange = Range(match.range(at: 2), in: line) {
+                    latestFPS = Double(line[fpsRange])
+                }
+                if match.range(at: 3).location != NSNotFound,
+                   let etaRange = Range(match.range(at: 3), in: line) {
+                    latestETA = String(line[etaRange])
+                }
+                latestDetail = line
+                continue
+            }
+
+            // MakeMKV PRGV:current,total,max
+            if line.hasPrefix("PRGV:") {
+                let parts = line.dropFirst(5).split(separator: ",").compactMap { Double($0) }
+                if parts.count >= 3, parts[2] > 0 {
+                    stage = .ripping
+                    latestProgress = min(max((parts[1] / parts[2]) * 100.0, 0), 100)
+                    latestDetail = "MakeMKV Ripping"
+                    continue
+                }
+            }
+
+            if lower.contains("ripping") && !lower.contains("complete") && !lower.contains("finished") {
+                stage = .ripping
+                latestDetail = line
+                if let match = genericPercentRegex?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+                   let r = Range(match.range(at: 1), in: line),
+                   let pct = Double(line[r]) {
+                    latestProgress = min(max(pct, 0), 100)
+                }
+            } else if lower.contains("identifying") || lower.contains("scanning title") {
+                if stage == .idle {
+                    stage = .identifying
+                }
+                latestDetail = line
+            }
+
+            // Completion / Failure markers override previous active progress
+            if lower.contains("encode done!") ||
+                lower.contains("ripping complete") ||
+                lower.contains("arm processing complete") ||
+                lower.contains("job completed") ||
+                lower.contains("transcoding complete") {
+                stage = .completed
+                latestProgress = 100.0
+                latestETA = "00:00"
+                latestDetail = line
+            } else if lower.contains("rip failed") ||
+                        lower.contains("encode failed") ||
+                        lower.contains("fatal error") {
+                stage = .failed
+                latestDetail = line
+            }
+        }
+
+        if stage == .idle && latestProgress == nil {
+            return []
+        }
+
+        let title = detectedTitle ?? (fallbackTitle.isEmpty ? "HandBrake / ARM Job" : fallbackTitle)
+        let jobID = "log:\(sourcePath):\(title.lowercased())"
+
+        return [
+            RipJob(
+                id: jobID,
+                title: title,
+                discType: detectedDiscType,
+                stage: stage,
+                progressPercent: latestProgress,
+                fps: latestFPS,
+                eta: latestETA,
+                detailLine: latestDetail,
+                updatedAt: now
+            )
+        ]
+    }
+
+    // MARK: - Helpers
+
+    private static func classifyStage(status: String, stageText: String, progress: Double?) -> RipStage {
+        let combined = "\(status) \(stageText)".lowercased()
+        if combined.contains("fail") || combined.contains("error") {
+            return .failed
+        }
+        if combined.contains("success") || combined.contains("complete") || combined.contains("finish") || combined.contains("done") {
+            return .completed
+        }
+        if combined.contains("transcod") || combined.contains("handbrake") || combined.contains("encod") {
+            return .transcoding
+        }
+        if combined.contains("rip") || combined.contains("makemkv") || combined.contains("copy") {
+            return .ripping
+        }
+        if combined.contains("identif") || combined.contains("info") || combined.contains("scan") {
+            return .identifying
+        }
+        if combined.contains("wait") || combined.contains("queue") {
+            return .waiting
+        }
+        if combined.contains("active") || combined.contains("running") {
+            return .ripping
+        }
+        if let progress, progress > 0 && progress < 100 {
+            return .ripping
+        }
+        if let progress, progress >= 100 {
+            return .completed
+        }
+        return .idle
+    }
+
+    private static func stringValue(_ raw: Any?) -> String? {
+        if let s = raw as? String {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let n = raw as? NSNumber {
+            return n.stringValue
+        }
+        return nil
+    }
+
+    private static func parseDouble(_ raw: Any?) -> Double? {
+        if let n = raw as? NSNumber { return n.doubleValue }
+        if let s = raw as? String {
+            let cleaned = s.replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return Double(cleaned)
+        }
+        return nil
+    }
+
+    private static func parseNumericPercent(_ raw: Any?) -> Double? {
+        guard let value = parseDouble(raw) else { return nil }
+        return min(max(value, 0.0), 100.0)
+    }
+
+    private static func firstNonEmpty(_ values: String?...) -> String? {
+        for value in values {
+            if let value, !value.isEmpty { return value }
+        }
+        return nil
+    }
+}

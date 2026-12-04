@@ -1,0 +1,57 @@
+import Foundation
+
+public final class SettingsStore: @unchecked Sendable {
+    private let defaults: UserDefaults
+    private let secretStore: SecretStoring
+    private let settingsKey: String
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+
+    public init(
+        defaults: UserDefaults = .standard,
+        secretStore: SecretStoring = KeychainStore(),
+        settingsKey: String = "com.proxmon.hud.settings.v1"
+    ) {
+        self.defaults = defaults
+        self.secretStore = secretStore
+        self.settingsKey = settingsKey
+    }
+
+    public func loadSettings() -> AppSettings {
+        guard let data = defaults.data(forKey: settingsKey) else {
+            return AppSettings()
+        }
+        do {
+            return try decoder.decode(AppSettings.self, from: data)
+        } catch {
+            return AppSettings()
+        }
+    }
+
+    public func saveSettings(_ settings: AppSettings) throws {
+        let data = try encoder.encode(settings)
+        defaults.set(data, forKey: settingsKey)
+    }
+
+    public func loadProxmoxTokenSecret() throws -> String {
+        try secretStore.load(for: .proxmoxTokenSecret) ?? ""
+    }
+
+    public func saveProxmoxTokenSecret(_ secret: String) throws {
+        try secretStore.save(secret, for: .proxmoxTokenSecret)
+    }
+
+    public func loadRipperAPIKey() throws -> String {
+        try secretStore.load(for: .ripperAPIKey) ?? ""
+    }
+
+    public func saveRipperAPIKey(_ key: String) throws {
+        try secretStore.save(key, for: .ripperAPIKey)
+    }
+
+    public func clearAllSecrets() throws {
+        for key in SecretKey.allCases {
+            try secretStore.delete(for: key)
+        }
+    }
+}

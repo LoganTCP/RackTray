@@ -1,0 +1,168 @@
+import Foundation
+
+public enum RipperMonitorError: LocalizedError, Sendable {
+    case notConfigured
+    case invalidEndpointURL(String)
+    case httpError(statusCode: Int)
+    case logFileNotFound(String)
+    case unreadableLogFile(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notConfigured:
+            return "Disc ripper source is not configured."
+        case .invalidEndpointURL(let raw):
+            return "Invalid ARM endpoint URL: \(raw)"
+        case .httpError(let status):
+            return "ARM endpoint returned HTTP \(status)."
+        case .logFileNotFound(let path):
+            return "Log file not found at \(path)"
+        case .unreadableLogFile(let reason):
+            return "Could not read log file: \(reason)"
+        }
+    }
+}
+
+public struct RipperPollResult: Sendable, Equatable {
+    public let snapshot: RipperSnapshot
+    public let newlyCompleted: [CompletedRipEvent]
+
+    public init(snapshot: RipperSnapshot, newlyCompleted: [CompletedRipEvent]) {
+        self.snapshot = snapshot
+        self.newlyCompleted = newlyCompleted
+    }
+}
+
+public actor RipperMonitorService {
+    /// Tracks active jobs seen in prior polls so we detect active -> completed (or active -> removed) transitions once.
+    private var trackedActiveJobs: [String: RipJob] = [:]
+    private var notifiedCompletedIDs: Set<String> = []
+
+    public init() {}
+
+    public func resetTracking() {
+        trackedActiveJobs.removeAll()
+        notifiedCompletedIDs.removeAll()
+    }
+
+    public func poll(
+        mode: RipperSourceMode,
+        endpointURL: String,
+        apiKey: String,
+        allowSelfSignedCerts: Bool,
+        logPath: String
+    ) async throws -> RipperPollResult {
+        let jobs: [RipJob]
+        let sourceDescription: String
+
+        switch mode {
+        case .httpEndpoint:
+            let trimmed = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw RipperMonitorError.notConfigured }
+            guard let url = URL(string: trimmed), url.scheme != nil, url.host != nil else {
+                throw RipperMonitorError.invalidEndpointURL(trimmed)
+            }
+            jobs = try await fetchARMJobs(url: url, apiKey: apiKey, allowSelfSigned: allowSelfSignedCerts)
+            sourceDescription = url.host ?? trimmed
+
+        case .logFile:
+            let expanded = NSString(string: logPath.trimmingCharacters(in: .whitespacesAndNewlines)).expandingTildeInPath
+            guard !expanded.isEmpty else { throw RipperMonitorError.notConfigured }
+            guard FileManager.default.fileExists(atPath: expanded) else {
+                throw RipperMonitorError.logFileNotFound(expanded)
+            }
+            let tailText = try Self.readTail(ofFileAtPath: expanded, maxBytes: 65_536)
+            jobs = RipperParser.parseLogContent(tailText, sourcePath: expanded)
+            sourceDescription = URL(fileURLWithPath: expanded).lastPathComponent
+        }
+
+        let snapshot = RipperSnapshot(jobs: jobs, sourceDescription: sourceDescription, checkedAt: Date())
+        let completed = evaluateCompletions(from: jobs)
+        return RipperPollResult(snapshot: snapshot, newlyCompleted: completed)
+    }
+
+    /// Evaluates state transitions against prior active jobs. Exposed for deterministic unit testing.
+    public func evaluateCompletions(from currentJobs: [RipJob], now: Date = Date()) -> [CompletedRipEvent] {
+        var events: [CompletedRipEvent] = []
+        var nextActive: [String: RipJob] = [:]
+        let currentByID = Dictionary(uniqueKeysWithValues: currentJobs.map { ($0.id, $0) })
+
+        for job in currentJobs {
+            if job.stage.isActive {
+                nextActive[job.id] = job
+                notifiedCompletedIDs.remove(job.id)
+            } else if job.stage == .completed {
+                let wasPreviouslyActive = trackedActiveJobs[job.id] != nil
+                if wasPreviouslyActive && !notifiedCompletedIDs.contains(job.id) {
+                    notifiedCompletedIDs.insert(job.id)
+                    events.append(CompletedRipEvent(
+                        jobID: job.id,
+                        title: job.title,
+                        discType: job.discType,
+                        completedAt: now
+                    ))
+                }
+            }
+        }
+
+        // In ARM's active joblist endpoint, completed jobs often vanish from the list once finished.
+        for (oldID, previousJob) in trackedActiveJobs {
+            if currentByID[oldID] == nil && !notifiedCompletedIDs.contains(oldID) {
+                notifiedCompletedIDs.insert(oldID)
+                events.append(CompletedRipEvent(
+                    jobID: oldID,
+                    title: previousJob.title,
+                    discType: previousJob.discType,
+                    completedAt: now
+                ))
+            }
+        }
+
+        trackedActiveJobs = nextActive
+        return events
+    }
+
+    // MARK: - Private I/O
+
+    private func fetchARMJobs(url: URL, apiKey: String, allowSelfSigned: Bool) async throws -> [RipJob] {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        let delegate = SelfSignedTLSDelegate(allowedHost: url.host, allowSelfSigned: allowSelfSigned)
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+            request.setValue(trimmedKey, forHTTPHeaderField: "X-API-Key")
+        }
+
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw RipperMonitorError.httpError(statusCode: http.statusCode)
+        }
+
+        return try RipperParser.parseARMJSON(data)
+    }
+
+    public static func readTail(ofFileAtPath path: String, maxBytes: UInt64) throws -> String {
+        let url = URL(fileURLWithPath: path)
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+
+        let fileSize = try handle.seekToEnd()
+        if fileSize > maxBytes {
+            try handle.seek(toOffset: fileSize - maxBytes)
+        } else {
+            try handle.seek(toOffset: 0)
+        }
+
+        guard let data = try handle.readToEnd() else {
+            return ""
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
