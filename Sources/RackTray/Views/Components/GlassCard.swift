@@ -20,6 +20,7 @@ public struct GlassCard<Content: View>: View {
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             content
                 .padding(padding)
@@ -30,16 +31,23 @@ public struct GlassCard<Content: View>: View {
                         .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
                 )
         } else {
-            content
-                .padding(padding)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(
-                    shape
-                        .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
-                )
-                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            materialFallback(shape: shape)
         }
+        #else
+        materialFallback(shape: shape)
+        #endif
+    }
+
+    private func materialFallback(shape: RoundedRectangle) -> some View {
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(
+                shape
+                    .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+            )
+            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
     }
 }
 

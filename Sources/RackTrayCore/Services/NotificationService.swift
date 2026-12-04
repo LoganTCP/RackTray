@@ -63,6 +63,16 @@ public actor NotificationService {
         }
     }
 
+    private nonisolated static func fetchAuthorizationStatus(
+        center: UNUserNotificationCenter
+    ) async -> UNAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            center.getNotificationSettings { settings in
+                continuation.resume(returning: settings.authorizationStatus)
+            }
+        }
+    }
+
     private func deliverViaUserNotificationCenter(
         title: String,
         subtitle: String,
@@ -74,11 +84,10 @@ public actor NotificationService {
             hasConfiguredDelegate = true
         }
 
-        let currentSettings = await center.notificationSettings()
-        var authorized = currentSettings.authorizationStatus == .authorized ||
-            currentSettings.authorizationStatus == .provisional
+        let authStatus = await Self.fetchAuthorizationStatus(center: center)
+        var authorized = authStatus == .authorized || authStatus == .provisional
 
-        if currentSettings.authorizationStatus == .notDetermined {
+        if authStatus == .notDetermined {
             hasRequestedAuthorization = true
             do {
                 authorized = try await center.requestAuthorization(options: [.alert, .sound, .badge])
