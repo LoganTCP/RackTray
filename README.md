@@ -1,37 +1,80 @@
 # Proxmon — Homelab & Media Ripper HUD
 
-A native macOS menu bar application built with **Swift 6** and **SwiftUI** via **Swift Package Manager** (no Xcode project required).
+A native macOS Tahoe-style menu bar application built with **Swift 6** and **SwiftUI** for monitoring your Proxmox VE homelab, Automatic Ripping Machine (ARM) / HandBrake media pipeline, and safe one-way `rsync` backups.
+
+> **[Download Latest Release](https://github.com/LoganTCP/Proxmon/releases/latest)** · **[Read the Wiki](wiki/Home.md)** · **[Roadmap](wiki/Roadmap.md)**
+
+---
 
 ## Features
-- **Proxmox VE Node Status:** Connects via API Token (`PVEAPIToken`) with optional host-scoped self-signed TLS certificate support. Displays live CPU/RAM rings, watched LXC container pills (**Jellyfin**, **Nginx**, **Portainer**, customizable) plus expandable all-container view, and ZFS pool health with active resilver/scrub progress and vdev error indicators.
-- **Disc Ripper & Separate HandBrake Server Monitor:** Polls an Automatic Ripping Machine (ARM) JSON endpoint (`/json?mode=joblist`) or log file, plus an optional **separate HandBrake server** (e.g. `jlesage/handbrake` Docker container on Proxmox) via **SSH / Docker logs**, **HTTP endpoint**, or **mounted log file**. Fires independent native macOS notifications when rips and encodes complete.
-- **One-Way Music/Project Offload (`rsync`):** Runs `rsync -avh --progress` (strictly **without `--delete`**) to a configurable SSH or mounted SMB destination, streaming live per-file progress, throughput, ETA, and an optional collapsible log drawer.
-- **Secure Settings:** Stores API token secrets in **macOS Keychain** (`Security.framework`) and non-sensitive configuration in `UserDefaults`. Includes a built-in **Demo Mode** toggle to preview the HUD immediately.
+- **Proxmox VE Node Status:** Live CPU & RAM gauges, watched LXC container status pills (**Jellyfin**, **Nginx**, **Portainer**, customizable + expandable all-container view), and ZFS pool health with active resilver/scrub progress and vdev error reporting. Supports host-scoped self-signed TLS certificates.
+- **ARM & Separate HandBrake Monitoring:** Monitor a combined ARM/HandBrake host **or** split your pipeline—for example, ARM on a Raspberry Pi plus a dedicated HandBrake Docker container (`jlesage/handbrake`) on Proxmox via **SSH / Docker**, **HTTP Endpoint**, or **Log File**—with independent native macOS completion notifications.
+- **Safe One-Way Music / Project Offload (`rsync`):** One-click `rsync -avh --progress` backup to an SSH or mounted SMB target (strictly **without `--delete`**) with live per-file progress, throughput, ETA, cancellation, and a collapsible log drawer.
+- **Secure Storage & Demo Mode:** Stores API secrets in **macOS Keychain** (`Security.framework`) and preferences in `UserDefaults`. Includes a built-in **Demo Mode** toggle so you can preview the HUD before connecting your servers.
 
-## Quick Start
+---
 
+## Installation (macOS `.app` — Recommended)
+
+Proxmon is distributed as a **Universal macOS app** supporting both **Apple Silicon (`arm64`)** and **Intel (`x86_64`)** Macs running **macOS 15 (Sequoia) or later** (with native Liquid Glass styling on macOS 26 Tahoe+).
+
+1. Download the latest **`Proxmon-vX.Y.Z-macos-universal.zip`** from the **[Releases page](https://github.com/LoganTCP/Proxmon/releases/latest)**.
+2. Double-click the downloaded `.zip` file to extract **`Proxmon.app`**.
+3. Drag **`Proxmon.app`** into your **`/Applications`** folder.
+4. Launch **`Proxmon.app`** — a server rack icon will appear in your macOS menu bar (no Dock icon).
+   - *First-launch Gatekeeper note:* Because Proxmon is ad-hoc signed rather than Apple Developer notarized, macOS may warn you on first launch. Right-click **`Proxmon.app`** → **Open**, or click **Open Anyway** under **System Settings → Privacy & Security**.
+5. Click the menu bar icon → hit the **Gear** button to enter your server details (or flip **Demo Mode** on to explore the UI immediately).
+
+> Want Proxmon to launch automatically? Add `Proxmon.app` under **System Settings → General → Login Items & Extensions → Open at Login**.
+
+---
+
+## Documentation & Wiki
+
+Check out the **[Proxmon Wiki](wiki/Home.md)** for step-by-step setup guides for every setting and integration:
+
+- **[Getting Started](wiki/Getting-Started.md)** — First launch, Menu Bar indicators, Demo Mode, and Login Items
+- **[Proxmox VE Setup](wiki/Proxmox-VE-Setup.md)** — Creating an API Token, `PVEAuditor` permissions, self-signed TLS, LXC pills, and ZFS monitoring
+- **[Disc Ripper (ARM) Setup](wiki/Disc-Ripper-ARM-Setup.md)** — Connecting ARM JSON endpoints or log files
+- **[Separate HandBrake Server](wiki/Separate-HandBrake-Server.md)** — Monitoring a dedicated Docker/Proxmox HandBrake server via SSH/Docker, HTTP, or Log File
+- **[Music / Project Offload (`rsync`)](wiki/Music-Project-Offload.md)** — Safe one-way SSH & SMB backups without `--delete`
+- **[Notifications & Security](wiki/Notifications-and-Security.md)** — Keychain storage, TLS scoping, and macOS Notification Center behavior
+
+---
+
+## Build from Source (For Developers)
+
+No Xcode project is required—Proxmon builds and runs cleanly with **Swift Package Manager** using either Xcode or standalone Apple Command Line Tools (`xcode-select --install`).
+
+### Requirements
+- macOS 15+
+- Swift 6.0+ toolchain
+
+### Run & Test Locally
 ```bash
+git clone https://github.com/LoganTCP/Proxmon.git
+cd Proxmon
+
 # Run directly from the terminal (menu bar only, no Dock icon)
 swift run
 
-# Run the unit test suite (Proxmox decoding, ARM/HandBrake parsing, rsync no-delete safety)
+# Run the unit test suite (Proxmox decoding, ARM/HandBrake parsing, rsync safety)
 swift test
 ```
 
-## Optional: Package as `Proxmon.app`
-
-When launched via bare `swift run`, Proxmon safely delivers native notifications through a macOS AppleScript fallback (because `UNUserNotificationCenter` requires an `.app` bundle proxy). To create a standalone `Proxmon.app` with an icon, full `UNUserNotificationCenter` identity, and Login Item support:
+### Build a Universal `.app` Bundle & Release Archive
+To compile an optimized Universal (`arm64` + `x86_64`) `Proxmon.app` with its custom icon, `Info.plist`, and release `.zip` + `.sha256`:
 
 ```bash
-./scripts/bundle-app.sh
+./scripts/bundle-app.sh 1.1.0
 open dist/Proxmon.app
-# Optional: install to Applications
-cp -R dist/Proxmon.app /Applications/
 ```
 
-## Proxmox API Token Permissions
+---
 
-Create a read-only API token in Proxmox VE (`Datacenter → Permissions → API Tokens`) with `PVEAuditor` (or `Sys.Audit` + `VM.Audit` + `Datastore.Audit`) on `/`, then enter:
-- **Host URL:** `https://<proxmox-ip>:8006`
-- **API Token ID:** `user@pam!tokenid`
-- **API Token Secret:** `<uuid-secret>` (stored in macOS Keychain)
+## Roadmap
+
+Planned improvements tracked in **[wiki/Roadmap.md](wiki/Roadmap.md)**:
+- **Drag-and-drop `.dmg` installer** with a custom graphic background and install arrow (replacing `.zip` downloads)
+- **Per-module visibility toggles** in Settings to show/hide Proxmox VE, ARM Ripper, HandBrake Server, or Offload individually
+- **Built-in "Start at Login" checkbox** in Settings (`SMAppService.mainApp`)
