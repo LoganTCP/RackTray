@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds Proxmon in release mode, generates a native macOS AppIcon.icns,
-# and packages everything into dist/Proxmon.app ready for /Applications or Login Items.
+# Builds a Universal (Apple Silicon arm64 + Intel x86_64) release of Proxmon,
+# generates a native macOS AppIcon.icns, packages dist/Proxmon.app, and creates
+# a macOS-safe release zip + SHA-256 checksum ready for GitHub Releases.
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Proxmon"
+VERSION="${1:-1.0.0}"
+VERSION="${VERSION#v}"
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
 CONTENTS="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
 RESOURCES_DIR="${CONTENTS}/Resources"
+ZIP_NAME="${APP_NAME}-v${VERSION}-macos-universal.zip"
+ZIP_PATH="${DIST_DIR}/${ZIP_NAME}"
 
-echo "Building ${APP_NAME} (release)..."
+echo "Building ${APP_NAME} v${VERSION} (Universal: arm64 + x86_64, release)..."
 cd "${ROOT_DIR}"
 
-SWIFT_BUILD_ARGS=(-c release)
+SWIFT_BUILD_ARGS=(-c release --arch arm64 --arch x86_64)
 if [[ -n "${PROXMON_SPM_FLAGS:-}" ]]; then
     # shellcheck disable=SC2206
     SWIFT_BUILD_ARGS+=(${PROXMON_SPM_FLAGS})
@@ -29,19 +34,18 @@ if [[ ! -f "${BIN_PATH}" ]]; then
     exit 1
 fi
 
-rm -rf "${APP_BUNDLE}"
+rm -rf "${APP_BUNDLE}" "${ZIP_PATH}" "${ZIP_PATH}.sha256"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
-# Generate native macOS AppIcon.icns directly using AppKit (zero external tool dependencies)
+# Generate native macOS AppIcon.icns directly using AppKit
 swift - "${RESOURCES_DIR}/AppIcon.icns" << 'SWIFT'
 import AppKit
 import Foundation
 
 let outputPath = CommandLine.arguments[1]
 
-// Standard macOS ICNS PNG-backed icon type codes
 let entries: [(ostype: String, px: Int)] = [
     ("icp4", 16),
     ("icp5", 32),
@@ -78,14 +82,12 @@ func renderIcon(size: CGFloat) -> Data? {
     let radius = rect.width * 0.225
     let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
-    // Orange-to-indigo Tahoe gradient matching the Proxmon HUD badge
     let gradient = NSGradient(
         starting: NSColor(calibratedRed: 0.98, green: 0.48, blue: 0.14, alpha: 1.0),
         ending: NSColor(calibratedRed: 0.31, green: 0.27, blue: 0.85, alpha: 1.0)
     )
     gradient?.draw(in: path, angle: -45)
 
-    // Subtle top glass sheen
     let sheenRect = NSRect(x: rect.minX, y: rect.midY, width: rect.width, height: rect.height * 0.5)
     NSGraphicsContext.saveGraphicsState()
     path.addClip()
@@ -96,12 +98,10 @@ func renderIcon(size: CGFloat) -> Data? {
     sheen?.draw(in: sheenRect, angle: -90)
     NSGraphicsContext.restoreGraphicsState()
 
-    // Crisp inner hairline rim
     NSColor.white.withAlphaComponent(0.28).setStroke()
     path.lineWidth = max(1.0, size * 0.012)
     path.stroke()
 
-    // White SF Symbol: server.rack
     let config = NSImage.SymbolConfiguration(pointSize: size * 0.42, weight: .semibold)
     if let symbol = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)?
         .withSymbolConfiguration(config) {
@@ -152,7 +152,7 @@ try icns.write(to: URL(fileURLWithPath: outputPath))
 print("Generated \(outputPath) (\(icns.count) bytes)")
 SWIFT
 
-cat > "${CONTENTS}/Info.plist" << 'PLIST'
+cat > "${CONTENTS}/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -172,9 +172,9 @@ cat > "${CONTENTS}/Info.plist" << 'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${VERSION}</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>LSUIElement</key>
@@ -188,6 +188,11 @@ PLIST
 # Ad-hoc sign so Keychain access and UNUserNotificationCenter stay consistent
 codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
 
-echo "Created ${APP_BUNDLE}"
-echo "Launch with: open \"${APP_BUNDLE}\""
-echo "Or install to Applications: cp -R \"${APP_BUNDLE}\" /Applications/"
+# Archive preserving macOS bundle metadata and permissions
+ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+(cd "${DIST_DIR}" && shasum -a 256 "${ZIP_NAME}" > "${ZIP_NAME}.sha256")
+
+echo "Architectures: $(lipo -archs "${MACOS_DIR}/${APP_NAME}")"
+echo "Created bundle: ${APP_BUNDLE}"
+echo "Created release zip: ${ZIP_PATH}"
+cat "${ZIP_PATH}.sha256"
