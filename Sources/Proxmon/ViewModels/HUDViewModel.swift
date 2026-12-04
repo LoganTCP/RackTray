@@ -22,6 +22,7 @@ public final class HUDViewModel {
     public var settings: AppSettings
     public var proxmoxTokenSecret: String = ""
     public var ripperAPIKey: String = ""
+    public var handBrakeAPIKey: String = ""
     public var settingsBannerMessage: String?
     public var settingsBannerIsError: Bool = false
 
@@ -35,6 +36,10 @@ public final class HUDViewModel {
     public var ripperError: String?
     public var isRefreshingRipper: Bool = false
 
+    public var handBrakeSnapshot: RipperSnapshot?
+    public var handBrakeError: String?
+    public var isRefreshingHandBrake: Bool = false
+
     public var offloadState: OffloadRunState = .idle
 
     // MARK: - Test Action Feedback
@@ -43,6 +48,10 @@ public final class HUDViewModel {
     public var proxmoxTestResultMessage: String?
     public var proxmoxTestSucceeded: Bool = false
 
+    public var isTestingHandBrake: Bool = false
+    public var handBrakeTestResultMessage: String?
+    public var handBrakeTestSucceeded: Bool = false
+
     public var notificationTestFeedback: String?
 
     // MARK: - Services
@@ -50,6 +59,7 @@ public final class HUDViewModel {
     private let settingsStore: SettingsStore
     private let proxmoxService = ProxmoxService()
     private let ripperService = RipperMonitorService()
+    private let handBrakeService = HandBrakeMonitorService()
     private let offloadService = RsyncOffloadService()
     private let notificationService = NotificationService()
 
@@ -61,6 +71,7 @@ public final class HUDViewModel {
         self.settings = settingsStore.loadSettings()
         self.proxmoxTokenSecret = (try? settingsStore.loadProxmoxTokenSecret()) ?? ""
         self.ripperAPIKey = (try? settingsStore.loadRipperAPIKey()) ?? ""
+        self.handBrakeAPIKey = (try? settingsStore.loadHandBrakeAPIKey()) ?? ""
     }
 
     // MARK: - Computed Menu Bar State
@@ -71,6 +82,9 @@ public final class HUDViewModel {
         }
         if let rip = ripperSnapshot?.primaryJob, rip.stage.isActive {
             return "opticaldisc.fill"
+        }
+        if settings.handBrake.enabled, let hb = handBrakeSnapshot?.primaryJob, hb.stage.isActive {
+            return "film.fill"
         }
         if proxmoxSnapshot?.hasZFSAlert == true {
             return "exclamationmark.triangle.fill"
@@ -83,6 +97,9 @@ public final class HUDViewModel {
             return "\(Int(pct.rounded()))%"
         }
         if let rip = ripperSnapshot?.primaryJob, rip.stage.isActive, let pct = rip.progressPercent {
+            return "\(Int(pct.rounded()))%"
+        }
+        if settings.handBrake.enabled, let hb = handBrakeSnapshot?.primaryJob, hb.stage.isActive, let pct = hb.progressPercent {
             return "\(Int(pct.rounded()))%"
         }
         return nil
@@ -117,7 +134,8 @@ public final class HUDViewModel {
 
         async let pveTask: Void = refreshProxmox()
         async let ripTask: Void = refreshRipper()
-        _ = await (pveTask, ripTask)
+        async let hbTask: Void = refreshHandBrake()
+        _ = await (pveTask, ripTask, hbTask)
     }
 
     public func refreshProxmox() async {
@@ -193,6 +211,49 @@ public final class HUDViewModel {
         }
     }
 
+    public func refreshHandBrake() async {
+        if settings.demoModeEnabled {
+            applyDemoData()
+            return
+        }
+
+        guard settings.handBrake.enabled else {
+            handBrakeSnapshot = nil
+            handBrakeError = nil
+            return
+        }
+
+        guard settings.isHandBrakeConfigured else {
+            handBrakeSnapshot = nil
+            handBrakeError = nil
+            return
+        }
+
+        isRefreshingHandBrake = true
+        defer { isRefreshingHandBrake = false }
+
+        do {
+            let result = try await handBrakeService.poll(
+                config: settings.handBrake,
+                apiKey: handBrakeAPIKey
+            )
+            self.handBrakeSnapshot = result.snapshot
+            self.handBrakeError = nil
+
+            if settings.handBrake.notifyOnCompletion {
+                for event in result.newlyCompleted {
+                    _ = await notificationService.sendNotification(
+                        title: "Proxmon — Encode Complete",
+                        subtitle: "HandBrake Server",
+                        body: "\(event.title) finished transcoding."
+                    )
+                }
+            }
+        } catch {
+            self.handBrakeError = error.localizedDescription
+        }
+    }
+
     // MARK: - Settings Persistence & Tests
 
     public func saveSettings() {
@@ -200,15 +261,35 @@ public final class HUDViewModel {
             try settingsStore.saveSettings(settings)
             try settingsStore.saveProxmoxTokenSecret(proxmoxTokenSecret)
             try settingsStore.saveRipperAPIKey(ripperAPIKey)
+            try settingsStore.saveHandBrakeAPIKey(handBrakeAPIKey)
             settingsBannerIsError = false
             settingsBannerMessage = "Settings saved to UserDefaults & Keychain."
             Task {
                 await ripperService.resetTracking()
+                await handBrakeService.resetTracking()
                 restartPollingLoop()
             }
         } catch {
             settingsBannerIsError = true
             settingsBannerMessage = "Save failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func testHandBrakeConnection() async {
+        isTestingHandBrake = true
+        handBrakeTestResultMessage = nil
+        defer { isTestingHandBrake = false }
+
+        do {
+            let summary = try await handBrakeService.testConnection(
+                config: settings.handBrake,
+                apiKey: handBrakeAPIKey
+            )
+            handBrakeTestSucceeded = true
+            handBrakeTestResultMessage = summary
+        } catch {
+            handBrakeTestSucceeded = false
+            handBrakeTestResultMessage = error.localizedDescription
         }
     }
 
@@ -353,22 +434,60 @@ public final class HUDViewModel {
             fetchedAt: Date()
         )
 
-        ripperSnapshot = RipperSnapshot(
-            jobs: [
-                RipJob(
-                    id: "demo-arm-42",
-                    title: "Dune: Part Two (2024)",
-                    discType: "BLU-RAY",
-                    stage: .transcoding,
-                    progressPercent: 68.4,
-                    fps: 112.5,
-                    eta: "00h11m24s",
-                    detailLine: "HandBrakeCLI · H.265 10-bit NVENC · Task 1 of 1",
-                    updatedAt: Date()
-                )
-            ],
-            sourceDescription: "demo-arm.local",
-            checkedAt: Date()
-        )
+        if settings.handBrake.enabled {
+            ripperSnapshot = RipperSnapshot(
+                jobs: [
+                    RipJob(
+                        id: "demo-arm-42",
+                        title: "Dune: Part Two (2024)",
+                        discType: "BLU-RAY",
+                        stage: .ripping,
+                        progressPercent: 42.0,
+                        eta: "00h09m15s",
+                        detailLine: "MakeMKV · Raspberry Pi Optical Drive",
+                        updatedAt: Date()
+                    )
+                ],
+                sourceDescription: "arm-pi.local",
+                checkedAt: Date()
+            )
+            handBrakeSnapshot = RipperSnapshot(
+                jobs: [
+                    RipJob(
+                        id: "demo-hb-99",
+                        title: "Interstellar (2014)",
+                        discType: "BLU-RAY",
+                        stage: .transcoding,
+                        progressPercent: 78.5,
+                        fps: 128.4,
+                        eta: "00h06m40s",
+                        detailLine: "jlesage/handbrake · H.265 10-bit · Task 1 of 1",
+                        updatedAt: Date()
+                    )
+                ],
+                sourceDescription: "pve-homelab/handbrake",
+                checkedAt: Date()
+            )
+        } else {
+            ripperSnapshot = RipperSnapshot(
+                jobs: [
+                    RipJob(
+                        id: "demo-arm-42",
+                        title: "Dune: Part Two (2024)",
+                        discType: "BLU-RAY",
+                        stage: .transcoding,
+                        progressPercent: 68.4,
+                        fps: 112.5,
+                        eta: "00h11m24s",
+                        detailLine: "HandBrakeCLI · H.265 10-bit NVENC · Task 1 of 1",
+                        updatedAt: Date()
+                    )
+                ],
+                sourceDescription: "demo-arm.local",
+                checkedAt: Date()
+            )
+            handBrakeSnapshot = nil
+        }
+        handBrakeError = nil
     }
 }

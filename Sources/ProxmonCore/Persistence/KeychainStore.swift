@@ -4,6 +4,7 @@ import Security
 public enum SecretKey: String, Sendable, CaseIterable {
     case proxmoxTokenSecret = "proxmox.apiTokenSecret"
     case ripperAPIKey = "ripper.apiKey"
+    case handBrakeAPIKey = "handbrake.apiKey"
 }
 
 public protocol SecretStoring: Sendable {

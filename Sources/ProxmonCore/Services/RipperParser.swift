@@ -120,12 +120,32 @@ public enum RipperParser {
             pattern: #"(?:muxing:\s*Opening|Output\s+#0.*to\s+'|Encoding\s+file:)\s*([^\']+)"#,
             options: [.caseInsensitive]
         )
+        let jlesageStartRegex = try? NSRegularExpression(
+            pattern: #"Starting\s+conversion\s+of\s+'([^']+)'"#,
+            options: [.caseInsensitive]
+        )
         let genericPercentRegex = try? NSRegularExpression(
             pattern: #"(\d+(?:\.\d+)?)\s*%"#
         )
 
         for line in lines {
             let lower = line.lowercased()
+
+            // Docker jlesage/handbrake: starting a new conversion resets any prior finished/failed job in the log tail
+            if let match = jlesageStartRegex?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let range = Range(match.range(at: 1), in: line) {
+                let filePath = String(line[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let base = URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
+                if !base.isEmpty {
+                    detectedTitle = base
+                }
+                stage = .transcoding
+                latestProgress = 0
+                latestFPS = nil
+                latestETA = nil
+                latestDetail = line
+                continue
+            }
 
             if lower.contains("bluray") || lower.contains("blu-ray") || lower.contains("bdmv") {
                 detectedDiscType = "BLU-RAY"
@@ -197,6 +217,8 @@ public enum RipperParser {
 
             // Completion / Failure markers override previous active progress
             if lower.contains("encode done!") ||
+                lower.contains("conversion ended successfully") ||
+                lower.contains("conversion succeeded") ||
                 lower.contains("ripping complete") ||
                 lower.contains("arm processing complete") ||
                 lower.contains("job completed") ||
@@ -205,7 +227,8 @@ public enum RipperParser {
                 latestProgress = 100.0
                 latestETA = "00:00"
                 latestDetail = line
-            } else if lower.contains("rip failed") ||
+            } else if lower.contains("conversion failed") ||
+                        lower.contains("rip failed") ||
                         lower.contains("encode failed") ||
                         lower.contains("fatal error") {
                 stage = .failed

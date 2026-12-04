@@ -4,7 +4,7 @@ A native macOS menu bar application built with **Swift 6** and **SwiftUI** via *
 
 ## Features
 - **Proxmox VE Node Status:** Connects via API Token (`PVEAPIToken`) with optional host-scoped self-signed TLS certificate support. Displays live CPU/RAM rings, watched LXC container pills (**Jellyfin**, **Nginx**, **Portainer**, customizable) plus expandable all-container view, and ZFS pool health with active resilver/scrub progress and vdev error indicators.
-- **Disc Ripper Monitor:** Polls an Automatic Ripping Machine (ARM) JSON endpoint (`/json?mode=joblist`) or tails an ARM/HandBrakeCLI log file to show live ripping/transcoding progress, FPS, and ETA. Fires a native macOS notification upon completion.
+- **Disc Ripper & Separate HandBrake Server Monitor:** Polls an Automatic Ripping Machine (ARM) JSON endpoint (`/json?mode=joblist`) or log file, plus an optional **separate HandBrake server** (e.g. `jlesage/handbrake` Docker container on Proxmox) via **SSH / Docker logs**, **HTTP endpoint**, or **mounted log file**. Fires independent native macOS notifications when rips and encodes complete.
 - **One-Way Music/Project Offload (`rsync`):** Runs `rsync -avh --progress` (strictly **without `--delete`**) to a configurable SSH or mounted SMB destination, streaming live per-file progress, throughput, ETA, and an optional collapsible log drawer.
 - **Secure Settings:** Stores API token secrets in **macOS Keychain** (`Security.framework`) and non-sensitive configuration in `UserDefaults`. Includes a built-in **Demo Mode** toggle to preview the HUD immediately.
 

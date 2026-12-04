@@ -10,44 +10,102 @@ public struct RipperSectionView: View {
 
     public var body: some View {
         GlassCard {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "opticaldisc")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.indigo)
-                    Text("Disc Ripper")
-                        .font(.system(size: 12.5, weight: .semibold))
-                    Spacer()
-                    if viewModel.isRefreshingRipper {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .scaleEffect(0.8)
-                    } else if let source = viewModel.ripperSnapshot?.sourceDescription {
-                        Text(source)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 9) {
+                if viewModel.settings.handBrake.enabled {
+                    // Split pipeline: dedicated ARM (e.g. Raspberry Pi) + dedicated HandBrake (e.g. Proxmox Docker)
+                    pipelineSubSection(
+                        title: "ARM Ripper",
+                        systemImage: "opticaldisc",
+                        tint: .cyan,
+                        isRefreshing: viewModel.isRefreshingRipper,
+                        snapshot: viewModel.ripperSnapshot,
+                        error: viewModel.ripperError,
+                        idleMessage: "Drive idle — waiting for next disc",
+                        unconfiguredTitle: "Configure ARM Ripper",
+                        unconfiguredSubtitle: "Point to your ARM host endpoint or log file."
+                    )
 
-                if let snapshot = viewModel.ripperSnapshot {
-                    if let job = snapshot.primaryJob {
-                        jobCard(job)
-                    } else {
-                        idleRow
-                    }
-                } else if let error = viewModel.ripperError {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .foregroundStyle(.orange)
-                        Text(error)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
+                    Divider()
+                        .opacity(0.35)
+
+                    pipelineSubSection(
+                        title: "HandBrake Server",
+                        systemImage: "film.stack",
+                        tint: .indigo,
+                        isRefreshing: viewModel.isRefreshingHandBrake,
+                        snapshot: viewModel.handBrakeSnapshot,
+                        error: viewModel.handBrakeError,
+                        idleMessage: "Encoder idle — queue empty",
+                        unconfiguredTitle: "Configure HandBrake Server",
+                        unconfiguredSubtitle: "Connect via SSH/Docker, HTTP endpoint, or log file."
+                    )
                 } else {
-                    unconfiguredRow
+                    // Single combined ARM + HandBrake server
+                    pipelineSubSection(
+                        title: "Disc Ripper",
+                        systemImage: "opticaldisc",
+                        tint: .indigo,
+                        isRefreshing: viewModel.isRefreshingRipper,
+                        snapshot: viewModel.ripperSnapshot,
+                        error: viewModel.ripperError,
+                        idleMessage: "Drive idle — waiting for next disc",
+                        unconfiguredTitle: "Monitor ARM or HandBrake",
+                        unconfiguredSubtitle: "Set an ARM JSON endpoint or log file path to track rips."
+                    )
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func pipelineSubSection(
+        title: String,
+        systemImage: String,
+        tint: Color,
+        isRefreshing: Bool,
+        snapshot: RipperSnapshot?,
+        error: String?,
+        idleMessage: String,
+        unconfiguredTitle: String,
+        unconfiguredSubtitle: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                if isRefreshing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.8)
+                } else if let source = snapshot?.sourceDescription {
+                    Text(source)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            if let snapshot {
+                if let job = snapshot.primaryJob {
+                    jobCard(job)
+                } else {
+                    idleRow(idleMessage)
+                }
+            } else if let error {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(.orange)
+                    Text(error)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            } else {
+                unconfiguredRow(title: unconfiguredTitle, subtitle: unconfiguredSubtitle)
             }
         }
     }
@@ -126,11 +184,11 @@ public struct RipperSectionView: View {
         .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
-    private var idleRow: some View {
+    private func idleRow(_ message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark.circle")
                 .foregroundStyle(.secondary)
-            Text("Drive idle — waiting for next disc")
+            Text(message)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
@@ -138,12 +196,12 @@ public struct RipperSectionView: View {
         .padding(.vertical, 2)
     }
 
-    private var unconfiguredRow: some View {
+    private func unconfiguredRow(title: String, subtitle: String) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Monitor ARM or HandBrake")
+                Text(title)
                     .font(.system(size: 11.5, weight: .semibold))
-                Text("Set an ARM JSON endpoint or log file path to track rips.")
+                Text(subtitle)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             }

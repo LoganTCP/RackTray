@@ -133,12 +133,16 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Disc Ripper Settings
+    // MARK: - Disc Ripper & Separate HandBrake Settings
 
     private var ripperSettingsCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeaderRow(title: "Disc Ripper (ARM / HandBrake)", systemImage: "opticaldisc", tint: .indigo)
+                SectionHeaderRow(
+                    title: viewModel.settings.handBrake.enabled ? "ARM Ripper" : "Disc Ripper (ARM / HandBrake)",
+                    systemImage: "opticaldisc",
+                    tint: .indigo
+                )
 
                 Picker("Source", selection: $viewModel.settings.ripperMode) {
                     ForEach(RipperSourceMode.allCases) { mode in
@@ -182,10 +186,27 @@ public struct SettingsView: View {
                     }
                 }
 
-                Toggle("Notify on disc rip/encode completion", isOn: $viewModel.settings.notifyOnRipCompletion)
+                Toggle("Notify on ARM disc rip completion", isOn: $viewModel.settings.notifyOnRipCompletion)
                     .font(.system(size: 11))
                     .toggleStyle(.switch)
                     .controlSize(.mini)
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                Toggle("Use separate HandBrake server (e.g. Docker on Proxmox)", isOn: $viewModel.settings.handBrake.enabled)
+                    .font(.system(size: 11, weight: .medium))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .onChange(of: viewModel.settings.handBrake.enabled) { _, _ in
+                        if viewModel.settings.demoModeEnabled {
+                            Task { await viewModel.refreshAll() }
+                        }
+                    }
+
+                if viewModel.settings.handBrake.enabled {
+                    separateHandBrakeFields
+                }
 
                 HStack(spacing: 8) {
                     Button {
@@ -206,6 +227,123 @@ public struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var separateHandBrakeFields: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("HandBrake Source", selection: $viewModel.settings.handBrake.mode) {
+                ForEach(HandBrakeSourceMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+
+            switch viewModel.settings.handBrake.mode {
+            case .sshDocker:
+                labeledField("Docker Host SSH (user@host)") {
+                    TextField("root@192.168.1.10", text: $viewModel.settings.handBrake.sshTarget)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                }
+
+                HStack(spacing: 8) {
+                    labeledField("SSH Port") {
+                        TextField("22", value: $viewModel.settings.handBrake.sshPort, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(width: 68)
+                    }
+
+                    labeledField("SSH Key (optional)") {
+                        TextField("~/.ssh/id_ed25519", text: $viewModel.settings.handBrake.sshIdentityFile)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                    }
+                }
+
+                labeledField("Docker Container Name (e.g. jlesage/handbrake)") {
+                    TextField("handbrake", text: $viewModel.settings.handBrake.dockerContainerName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                }
+
+                labeledField("Remote Log Path (optional — blank reads docker logs)") {
+                    TextField("/mnt/appdata/handbrake/log/hb/conversion.log", text: $viewModel.settings.handBrake.remoteLogPath)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                }
+
+            case .httpEndpoint:
+                labeledField("HandBrake Status Endpoint URL") {
+                    TextField("http://192.168.1.10:5800/status", text: $viewModel.settings.handBrake.endpointURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                }
+
+                labeledField("Optional API Key (Keychain)") {
+                    SecureField("Optional bearer / X-API-Key", text: $viewModel.handBrakeAPIKey)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                }
+
+                Toggle("Allow self-signed TLS for HandBrake endpoint", isOn: $viewModel.settings.handBrake.allowSelfSignedCerts)
+                    .font(.system(size: 11))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+
+            case .logFile:
+                labeledField("HandBrake Log File Path (local or mounted SMB)") {
+                    HStack(spacing: 6) {
+                        TextField("/Volumes/Docker/handbrake/log/hb/conversion.log", text: $viewModel.settings.handBrake.logPath)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                        Button("Browse…") {
+                            if let path = pickPath(directoriesOnly: false) {
+                                viewModel.settings.handBrake.logPath = path
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            Toggle("Notify on HandBrake encode completion", isOn: $viewModel.settings.handBrake.notifyOnCompletion)
+                .font(.system(size: 11))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+
+            HStack {
+                Button {
+                    Task { await viewModel.testHandBrakeConnection() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if viewModel.isTestingHandBrake {
+                            ProgressView().controlSize(.mini).scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "film.stack")
+                        }
+                        Text("Test HandBrake")
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(viewModel.isTestingHandBrake)
+
+                Spacer()
+            }
+
+            if let hbResult = viewModel.handBrakeTestResultMessage {
+                Text(hbResult)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(viewModel.handBrakeTestSucceeded ? .green : .red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(8)
+        .background(.indigo.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     // MARK: - Offload Settings

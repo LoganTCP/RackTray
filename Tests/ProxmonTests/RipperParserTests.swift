@@ -82,4 +82,58 @@ struct RipperParserTests {
         #expect(vanishedEvents.count == 1)
         #expect(vanishedEvents[0].title == "Arrival")
     }
+
+    @Test("Parses jlesage/handbrake Docker multi-job log and resets when new encode begins")
+    func parsesJlesageHandBrakeDockerLog() {
+        let log = """
+        [autovideoconverter] Starting conversion of '/watch/Old_Movie.mkv' (/watch/Old_Movie.mkv)...
+        Encoding: task 1 of 1, 99.80 % (110.2 fps, avg 108.4 fps, ETA 00h00m01s)
+        [autovideoconverter] Conversion ended successfully.
+        [autovideoconverter] Starting conversion of '/watch/Dune_Part_Two.mkv' (/watch/Dune_Part_Two.mkv)...
+        Encoding: task 1 of 1, 52.40 % (134.8 fps, avg 129.1 fps, ETA 00h14m05s)
+        """
+
+        let jobs = RipperParser.parseLogContent(log, sourcePath: "hb-ssh:pve/handbrake")
+        #expect(jobs.count == 1)
+        #expect(jobs[0].title == "Dune_Part_Two")
+        #expect(jobs[0].stage == .transcoding)
+        #expect(jobs[0].progressPercent == 52.40)
+        #expect(jobs[0].fps == 134.8)
+        #expect(jobs[0].eta == "00h14m05s")
+
+        let completedLog = log + "\n[autovideoconverter] Conversion ended successfully."
+        let finishedJobs = RipperParser.parseLogContent(completedLog, sourcePath: "hb-ssh:pve/handbrake")
+        #expect(finishedJobs.count == 1)
+        #expect(finishedJobs[0].stage == .completed)
+        #expect(finishedJobs[0].progressPercent == 100.0)
+    }
+
+    @Test("Builds safe SSH/Docker HandBrake invocation for container logs and remote log files")
+    func buildsHandBrakeSSHInvocations() throws {
+        let dockerConfig = HandBrakeConfig(
+            enabled: true,
+            mode: .sshDocker,
+            sshTarget: "root@192.168.1.10",
+            sshPort: 2222,
+            sshIdentityFile: "~/.ssh/id_ed25519",
+            dockerContainerName: "handbrake",
+            remoteLogPath: ""
+        )
+
+        let dockerInvocation = try HandBrakeMonitorService.buildSSHInvocation(config: dockerConfig)
+        #expect(dockerInvocation.executablePath == "/usr/bin/ssh")
+        #expect(dockerInvocation.arguments.contains("BatchMode=yes"))
+        #expect(dockerInvocation.arguments.contains("ConnectTimeout=5"))
+        #expect(dockerInvocation.arguments.contains("-p"))
+        #expect(dockerInvocation.arguments.contains("2222"))
+        #expect(dockerInvocation.arguments.contains("root@192.168.1.10"))
+        #expect(dockerInvocation.arguments.last == "docker logs --tail 250 'handbrake' 2>&1")
+        #expect(dockerInvocation.sourceDescription == "192.168.1.10/handbrake")
+
+        var remoteLogConfig = dockerConfig
+        remoteLogConfig.remoteLogPath = "/mnt/appdata/handbrake/log/hb/conversion.log"
+        let logInvocation = try HandBrakeMonitorService.buildSSHInvocation(config: remoteLogConfig)
+        #expect(logInvocation.arguments.last == "tail -n 250 '/mnt/appdata/handbrake/log/hb/conversion.log'")
+        #expect(logInvocation.sourceDescription == "192.168.1.10:conversion.log")
+    }
 }

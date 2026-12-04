@@ -49,6 +49,14 @@ public final class SettingsStore: @unchecked Sendable {
         try secretStore.save(key, for: .ripperAPIKey)
     }
 
+    public func loadHandBrakeAPIKey() throws -> String {
+        try secretStore.load(for: .handBrakeAPIKey) ?? ""
+    }
+
+    public func saveHandBrakeAPIKey(_ key: String) throws {
+        try secretStore.save(key, for: .handBrakeAPIKey)
+    }
+
     public func clearAllSecrets() throws {
         for key in SecretKey.allCases {
             try secretStore.delete(for: key)

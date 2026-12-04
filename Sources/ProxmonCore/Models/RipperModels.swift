@@ -14,6 +14,87 @@ public enum RipperSourceMode: String, Codable, Sendable, CaseIterable, Identifia
     }
 }
 
+public enum HandBrakeSourceMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case sshDocker = "ssh_docker"
+    case httpEndpoint = "http"
+    case logFile = "log"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .sshDocker: return "SSH / Docker"
+        case .httpEndpoint: return "HTTP Endpoint"
+        case .logFile: return "Log File"
+        }
+    }
+}
+
+public struct HandBrakeConfig: Codable, Sendable, Equatable {
+    /// When false, HandBrake is assumed to run on the same host/pipeline as ARM.
+    /// When true, Proxmon polls a separate HandBrake server independently.
+    public var enabled: Bool
+    public var mode: HandBrakeSourceMode
+
+    // HTTP Endpoint mode
+    public var endpointURL: String
+    public var allowSelfSignedCerts: Bool
+
+    // Local / Mounted SMB Log File mode
+    public var logPath: String
+
+    // SSH / Docker Container mode (e.g. jlesage/handbrake on Proxmox)
+    public var sshTarget: String
+    public var sshPort: Int
+    public var sshIdentityFile: String
+    public var dockerContainerName: String
+    /// Optional remote log file path on the SSH host. If blank, reads `docker logs --tail 200 <container>`.
+    public var remoteLogPath: String
+
+    public var notifyOnCompletion: Bool
+
+    public init(
+        enabled: Bool = false,
+        mode: HandBrakeSourceMode = .sshDocker,
+        endpointURL: String = "",
+        allowSelfSignedCerts: Bool = false,
+        logPath: String = "",
+        sshTarget: String = "",
+        sshPort: Int = 22,
+        sshIdentityFile: String = "",
+        dockerContainerName: String = "handbrake",
+        remoteLogPath: String = "",
+        notifyOnCompletion: Bool = true
+    ) {
+        self.enabled = enabled
+        self.mode = mode
+        self.endpointURL = endpointURL
+        self.allowSelfSignedCerts = allowSelfSignedCerts
+        self.logPath = logPath
+        self.sshTarget = sshTarget
+        self.sshPort = sshPort
+        self.sshIdentityFile = sshIdentityFile
+        self.dockerContainerName = dockerContainerName
+        self.remoteLogPath = remoteLogPath
+        self.notifyOnCompletion = notifyOnCompletion
+    }
+
+    public var isConfigured: Bool {
+        guard enabled else { return false }
+        switch mode {
+        case .httpEndpoint:
+            return !endpointURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .logFile:
+            return !logPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .sshDocker:
+            let hasHost = !sshTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasSource = !dockerContainerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                !remoteLogPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return hasHost && hasSource
+        }
+    }
+}
+
 public enum RipStage: String, Codable, Sendable, Equatable {
     case idle
     case identifying
