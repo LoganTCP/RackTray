@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds a Universal (Apple Silicon arm64 + Intel x86_64) release of Proxmon,
-# generates a native macOS AppIcon.icns, packages dist/Proxmon.app, and creates
+# Builds a Universal (Apple Silicon arm64 + Intel x86_64) release of RackTray,
+# generates a native macOS AppIcon.icns, packages dist/RackTray.app, and creates
 # a macOS-safe release zip + SHA-256 checksum ready for GitHub Releases.
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="Proxmon"
-VERSION="${1:-1.0.0}"
+APP_NAME="RackTray"
+VERSION="${1:-1.1.0}"
 VERSION="${VERSION#v}"
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
@@ -21,9 +21,10 @@ echo "Building ${APP_NAME} v${VERSION} (Universal: arm64 + x86_64, release)..."
 cd "${ROOT_DIR}"
 
 SWIFT_BUILD_ARGS=(-c release --arch arm64 --arch x86_64)
-if [[ -n "${PROXMON_SPM_FLAGS:-}" ]]; then
+EXTRA_SPM_FLAGS="${RACKTRAY_SPM_FLAGS:-${PROXMON_SPM_FLAGS:-}}"
+if [[ -n "${EXTRA_SPM_FLAGS}" ]]; then
     # shellcheck disable=SC2206
-    SWIFT_BUILD_ARGS+=(${PROXMON_SPM_FLAGS})
+    SWIFT_BUILD_ARGS+=(${EXTRA_SPM_FLAGS})
 fi
 
 swift build "${SWIFT_BUILD_ARGS[@]}"
@@ -160,15 +161,15 @@ cat > "${CONTENTS}/Info.plist" << PLIST
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>Proxmon</string>
+    <string>RackTray</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.proxmon.hud</string>
+    <string>com.racktray.hud</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Proxmon</string>
+    <string>RackTray</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

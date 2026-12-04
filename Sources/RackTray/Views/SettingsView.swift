@@ -1,5 +1,5 @@
 import AppKit
-import ProxmonCore
+import RackTrayCore
 import SwiftUI
 
 public struct SettingsView: View {
@@ -37,7 +37,7 @@ public struct SettingsView: View {
                     Button(role: .destructive) {
                         NSApplication.shared.terminate(nil)
                     } label: {
-                        Label("Quit Proxmon", systemImage: "power")
+                        Label("Quit RackTray", systemImage: "power")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.bordered)
@@ -80,7 +80,7 @@ public struct SettingsView: View {
                 }
 
                 labeledField("API Token ID") {
-                    TextField("root@pam!proxmon", text: $viewModel.settings.proxmoxTokenID)
+                    TextField("root@pam!racktray", text: $viewModel.settings.proxmoxTokenID)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
                 }

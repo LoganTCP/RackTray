@@ -1,8 +1,8 @@
-# Proxmon — Homelab & Media Ripper HUD
+# RackTray — Homelab & Media Ripper HUD
 
 A native macOS Tahoe-style menu bar application built with **Swift 6** and **SwiftUI** for monitoring your Proxmox VE homelab, Automatic Ripping Machine (ARM) / HandBrake media pipeline, and safe one-way `rsync` backups.
 
-> **[Download Latest Release](https://github.com/LoganTCP/Proxmon/releases/latest)** · **[Read the Wiki](wiki/Home.md)** · **[Roadmap](wiki/Roadmap.md)**
+> **[Download Latest Release](https://github.com/LoganTCP/RackTray/releases/latest)** · **[Read the Wiki](wiki/Home.md)** · **[Roadmap](wiki/Roadmap.md)**
 
 ---
 
@@ -16,22 +16,22 @@ A native macOS Tahoe-style menu bar application built with **Swift 6** and **Swi
 
 ## Installation (macOS `.app` — Recommended)
 
-Proxmon is distributed as a **Universal macOS app** supporting both **Apple Silicon (`arm64`)** and **Intel (`x86_64`)** Macs running **macOS 15 (Sequoia) or later** (with native Liquid Glass styling on macOS 26 Tahoe+).
+RackTray is distributed as a **Universal macOS app** supporting both **Apple Silicon (`arm64`)** and **Intel (`x86_64`)** Macs running **macOS 15 (Sequoia) or later** (with native Liquid Glass styling on macOS 26 Tahoe+).
 
-1. Download the latest **`Proxmon-vX.Y.Z-macos-universal.zip`** from the **[Releases page](https://github.com/LoganTCP/Proxmon/releases/latest)**.
-2. Double-click the downloaded `.zip` file to extract **`Proxmon.app`**.
-3. Drag **`Proxmon.app`** into your **`/Applications`** folder.
-4. Launch **`Proxmon.app`** — a server rack icon will appear in your macOS menu bar (no Dock icon).
-   - *First-launch Gatekeeper note:* Because Proxmon is ad-hoc signed rather than Apple Developer notarized, macOS may warn you on first launch. Right-click **`Proxmon.app`** → **Open**, or click **Open Anyway** under **System Settings → Privacy & Security**.
+1. Download the latest **`RackTray-vX.Y.Z-macos-universal.zip`** from the **[Releases page](https://github.com/LoganTCP/RackTray/releases/latest)**.
+2. Double-click the downloaded `.zip` file to extract **`RackTray.app`**.
+3. Drag **`RackTray.app`** into your **`/Applications`** folder.
+4. Launch **`RackTray.app`** — a server rack icon will appear in your macOS menu bar (no Dock icon).
+   - *First-launch Gatekeeper note:* Because RackTray is ad-hoc signed rather than Apple Developer notarized, macOS may warn you on first launch. Right-click **`RackTray.app`** → **Open**, or click **Open Anyway** under **System Settings → Privacy & Security**.
 5. Click the menu bar icon → hit the **Gear** button to enter your server details (or flip **Demo Mode** on to explore the UI immediately).
 
-> Want Proxmon to launch automatically? Add `Proxmon.app` under **System Settings → General → Login Items & Extensions → Open at Login**.
+> Want RackTray to launch automatically? Add `RackTray.app` under **System Settings → General → Login Items & Extensions → Open at Login**.
 
 ---
 
 ## Documentation & Wiki
 
-Check out the **[Proxmon Wiki](wiki/Home.md)** for step-by-step setup guides for every setting and integration:
+Check out the **[RackTray Wiki](wiki/Home.md)** for step-by-step setup guides for every setting and integration:
 
 - **[Getting Started](wiki/Getting-Started.md)** — First launch, Menu Bar indicators, Demo Mode, and Login Items
 - **[Proxmox VE Setup](wiki/Proxmox-VE-Setup.md)** — Creating an API Token, `PVEAuditor` permissions, self-signed TLS, LXC pills, and ZFS monitoring
@@ -44,7 +44,7 @@ Check out the **[Proxmon Wiki](wiki/Home.md)** for step-by-step setup guides for
 
 ## Build from Source (For Developers)
 
-No Xcode project is required—Proxmon builds and runs cleanly with **Swift Package Manager** using either Xcode or standalone Apple Command Line Tools (`xcode-select --install`).
+No Xcode project is required—RackTray builds and runs cleanly with **Swift Package Manager** using either Xcode or standalone Apple Command Line Tools (`xcode-select --install`).
 
 ### Requirements
 - macOS 15+
@@ -52,8 +52,8 @@ No Xcode project is required—Proxmon builds and runs cleanly with **Swift Pack
 
 ### Run & Test Locally
 ```bash
-git clone https://github.com/LoganTCP/Proxmon.git
-cd Proxmon
+git clone https://github.com/LoganTCP/RackTray.git
+cd RackTray
 
 # Run directly from the terminal (menu bar only, no Dock icon)
 swift run
@@ -63,11 +63,11 @@ swift test
 ```
 
 ### Build a Universal `.app` Bundle & Release Archive
-To compile an optimized Universal (`arm64` + `x86_64`) `Proxmon.app` with its custom icon, `Info.plist`, and release `.zip` + `.sha256`:
+To compile an optimized Universal (`arm64` + `x86_64`) `RackTray.app` with its custom icon, `Info.plist`, and release `.zip` + `.sha256`:
 
 ```bash
 ./scripts/bundle-app.sh 1.1.0
-open dist/Proxmon.app
+open dist/RackTray.app
 ```
 
 ---

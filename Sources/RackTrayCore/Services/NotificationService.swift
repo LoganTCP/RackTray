@@ -66,7 +66,7 @@ public actor NotificationService {
         content.sound = .default
 
         let request = UNNotificationRequest(
-            identifier: "com.proxmon.hud.\(UUID().uuidString)",
+            identifier: "com.racktray.hud.\(UUID().uuidString)",
             content: content,
             trigger: nil
         )

@@ -32,9 +32,11 @@ public enum KeychainError: LocalizedError, Equatable, Sendable {
 
 public final class KeychainStore: SecretStoring, Sendable {
     public let service: String
+    private let legacyService: String?
 
-    public init(service: String = "com.proxmon.hud") {
+    public init(service: String = "com.racktray.hud", legacyService: String? = "com.proxmon.hud") {
         self.service = service
+        self.legacyService = legacyService
     }
 
     public func save(_ value: String, for key: SecretKey) throws {
@@ -78,9 +80,20 @@ public final class KeychainStore: SecretStoring, Sendable {
     }
 
     public func load(for key: SecretKey) throws -> String? {
+        if let value = try loadItem(service: service, key: key) {
+            return value
+        }
+        if let legacyService, legacyService != service,
+           let migrated = try loadItem(service: legacyService, key: key) {
+            return migrated
+        }
+        return nil
+    }
+
+    private func loadItem(service targetService: String, key: SecretKey) throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: targetService,
             kSecAttrAccount as String: key.rawValue,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne

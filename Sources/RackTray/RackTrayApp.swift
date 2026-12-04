@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-final class ProxmonAppDelegate: NSObject, NSApplicationDelegate {
+final class RackTrayAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Keep the app strictly in the macOS menu bar with no Dock icon
         NSApplication.shared.setActivationPolicy(.accessory)
@@ -9,8 +9,8 @@ final class ProxmonAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-struct ProxmonApp: App {
-    @NSApplicationDelegateAdaptor(ProxmonAppDelegate.self) private var appDelegate
+struct RackTrayApp: App {
+    @NSApplicationDelegateAdaptor(RackTrayAppDelegate.self) private var appDelegate
     private let viewModel = HUDViewModel()
 
     var body: some Scene {

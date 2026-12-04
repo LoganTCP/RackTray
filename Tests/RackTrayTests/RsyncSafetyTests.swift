@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import ProxmonCore
+@testable import RackTrayCore
 
 @Suite("One-Way Rsync Safety & Progress Parsing")
 struct RsyncSafetyTests {
@@ -58,7 +58,7 @@ struct RsyncSafetyTests {
     @Test("Runs a real local one-way rsync and preserves extra files at destination (no --delete)")
     func executesRealOneWayRsyncSafely() async throws {
         let fm = FileManager.default
-        let tempRoot = fm.temporaryDirectory.appendingPathComponent("proxmon-rsync-test-\(UUID().uuidString)")
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("racktray-rsync-test-\(UUID().uuidString)")
         let sourceDir = tempRoot.appendingPathComponent("src")
         let destDir = tempRoot.appendingPathComponent("dst")
 

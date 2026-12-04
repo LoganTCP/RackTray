@@ -4,21 +4,26 @@ public final class SettingsStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let secretStore: SecretStoring
     private let settingsKey: String
+    private let legacySettingsKey: String?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
     public init(
         defaults: UserDefaults = .standard,
         secretStore: SecretStoring = KeychainStore(),
-        settingsKey: String = "com.proxmon.hud.settings.v1"
+        settingsKey: String = "com.racktray.hud.settings.v1",
+        legacySettingsKey: String? = "com.proxmon.hud.settings.v1"
     ) {
         self.defaults = defaults
         self.secretStore = secretStore
         self.settingsKey = settingsKey
+        self.legacySettingsKey = legacySettingsKey
     }
 
     public func loadSettings() -> AppSettings {
-        guard let data = defaults.data(forKey: settingsKey) else {
+        let data = defaults.data(forKey: settingsKey)
+            ?? legacySettingsKey.flatMap { defaults.data(forKey: $0) }
+        guard let data else {
             return AppSettings()
         }
         do {

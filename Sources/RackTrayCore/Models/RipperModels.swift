@@ -32,7 +32,7 @@ public enum HandBrakeSourceMode: String, Codable, Sendable, CaseIterable, Identi
 
 public struct HandBrakeConfig: Codable, Sendable, Equatable {
     /// When false, HandBrake is assumed to run on the same host/pipeline as ARM.
-    /// When true, Proxmon polls a separate HandBrake server independently.
+    /// When true, RackTray polls a separate HandBrake server independently.
     public var enabled: Bool
     public var mode: HandBrakeSourceMode
 

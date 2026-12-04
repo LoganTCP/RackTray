@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import ProxmonCore
+import RackTrayCore
 import SwiftUI
 
 @MainActor
@@ -200,7 +200,7 @@ public final class HUDViewModel {
                 for event in result.newlyCompleted {
                     let subtitle = event.discType.map { "\($0) Rip Complete" } ?? "Disc Rip Complete"
                     _ = await notificationService.sendNotification(
-                        title: "Proxmon — Disc Ready",
+                        title: "RackTray — Disc Ready",
                         subtitle: subtitle,
                         body: "\(event.title) finished ripping/encoding."
                     )
@@ -243,7 +243,7 @@ public final class HUDViewModel {
             if settings.handBrake.notifyOnCompletion {
                 for event in result.newlyCompleted {
                     _ = await notificationService.sendNotification(
-                        title: "Proxmon — Encode Complete",
+                        title: "RackTray — Encode Complete",
                         subtitle: "HandBrake Server",
                         body: "\(event.title) finished transcoding."
                     )
@@ -318,7 +318,7 @@ public final class HUDViewModel {
 
     public func sendTestNotification() async {
         let result = await notificationService.sendNotification(
-            title: "Proxmon HUD",
+            title: "RackTray HUD",
             subtitle: "Notification Test",
             body: "Disc ripper & offload alerts are active."
         )
@@ -361,7 +361,7 @@ public final class HUDViewModel {
                         if notify {
                             Task {
                                 _ = await self.notificationService.sendNotification(
-                                    title: "Proxmon — Offload Complete",
+                                    title: "RackTray — Offload Complete",
                                     subtitle: "One-Way Rsync Backup",
                                     body: summary
                                 )

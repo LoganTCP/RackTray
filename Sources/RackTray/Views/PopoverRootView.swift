@@ -48,7 +48,7 @@ public struct PopoverRootView: View {
             }
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Proxmon")
+                Text("RackTray")
                     .font(.system(size: 13.5, weight: .bold, design: .rounded))
                 Text(viewModel.activeTab == .dashboard ? "Homelab & Media Ripper HUD" : "Preferences & Credentials")
                     .font(.system(size: 10))

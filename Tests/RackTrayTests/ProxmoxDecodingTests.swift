@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import ProxmonCore
+@testable import RackTrayCore
 
 @Suite("Proxmox Decoding & Aggregation")
 struct ProxmoxDecodingTests {
@@ -120,9 +120,9 @@ struct ProxmoxDecodingTests {
         #expect(url.absoluteString == "https://192.168.1.10:8006")
 
         let header = try ProxmoxService.buildAuthorizationHeader(
-            tokenID: "PVEAPIToken=root@pam!proxmon",
+            tokenID: "PVEAPIToken=root@pam!racktray",
             tokenSecret: "secret-uuid-1234"
         )
-        #expect(header == "PVEAPIToken=root@pam!proxmon=secret-uuid-1234")
+        #expect(header == "PVEAPIToken=root@pam!racktray=secret-uuid-1234")
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import ProxmonCore
+@testable import RackTrayCore
 
 @Suite("Disc Ripper Parser & Completion Detection")
 struct RipperParserTests {

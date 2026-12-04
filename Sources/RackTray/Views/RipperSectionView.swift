@@ -1,4 +1,4 @@
-import ProxmonCore
+import RackTrayCore
 import SwiftUI
 
 public struct RipperSectionView: View {

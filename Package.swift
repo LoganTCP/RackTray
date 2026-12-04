@@ -8,34 +8,34 @@ let testSwiftSettings: [SwiftSetting] = FileManager.default.fileExists(atPath: c
     : []
 
 let package = Package(
-    name: "Proxmon",
+    name: "RackTray",
     platforms: [
         .macOS(.v15)
     ],
     products: [
         .library(
-            name: "ProxmonCore",
-            targets: ["ProxmonCore"]
+            name: "RackTrayCore",
+            targets: ["RackTrayCore"]
         ),
         .executable(
-            name: "Proxmon",
-            targets: ["Proxmon"]
+            name: "RackTray",
+            targets: ["RackTray"]
         )
     ],
     targets: [
         .target(
-            name: "ProxmonCore",
-            path: "Sources/ProxmonCore"
+            name: "RackTrayCore",
+            path: "Sources/RackTrayCore"
         ),
         .executableTarget(
-            name: "Proxmon",
-            dependencies: ["ProxmonCore"],
-            path: "Sources/Proxmon"
+            name: "RackTray",
+            dependencies: ["RackTrayCore"],
+            path: "Sources/RackTray"
         ),
         .testTarget(
-            name: "ProxmonTests",
-            dependencies: ["ProxmonCore"],
-            path: "Tests/ProxmonTests",
+            name: "RackTrayTests",
+            dependencies: ["RackTrayCore"],
+            path: "Tests/RackTrayTests",
             swiftSettings: testSwiftSettings
         )
     ]

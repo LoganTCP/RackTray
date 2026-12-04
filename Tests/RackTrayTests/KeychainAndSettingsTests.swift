@@ -1,12 +1,12 @@
 import Foundation
 import Testing
-@testable import ProxmonCore
+@testable import RackTrayCore
 
 @Suite("Settings & Secret Persistence")
 struct KeychainAndSettingsTests {
     @Test("Persists settings in UserDefaults and secrets in SecretStore independently")
     func roundTripsSettingsAndSecrets() throws {
-        let suiteName = "com.proxmon.tests.\(UUID().uuidString)"
+        let suiteName = "com.racktray.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -35,12 +35,30 @@ struct KeychainAndSettingsTests {
         #expect(try store.loadHandBrakeAPIKey() == "hb-secret-key")
 
         // Verify raw UserDefaults JSON never contains the secret strings
-        if let rawData = defaults.data(forKey: "com.proxmon.hud.settings.v1"),
+        if let rawData = defaults.data(forKey: "com.racktray.hud.settings.v1"),
            let rawString = String(data: rawData, encoding: .utf8) {
             #expect(!rawString.contains("super-secret-token"))
             #expect(!rawString.contains("arm-secret-key"))
             #expect(!rawString.contains("hb-secret-key"))
         }
+    }
+
+    @Test("Migrates legacy Proxmon UserDefaults settings seamlessly")
+    func migratesLegacyProxmonSettings() throws {
+        let suiteName = "com.racktray.tests.legacy.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var old = AppSettings()
+        old.proxmoxHostURL = "https://192.168.1.10:8006"
+        old.proxmoxTokenID = "root@pam!proxmon"
+        let encoded = try JSONEncoder().encode(old)
+        defaults.set(encoded, forKey: "com.proxmon.hud.settings.v1")
+
+        let store = SettingsStore(defaults: defaults, secretStore: InMemorySecretStore())
+        let loaded = store.loadSettings()
+        #expect(loaded.proxmoxHostURL == "https://192.168.1.10:8006")
+        #expect(loaded.proxmoxTokenID == "root@pam!proxmon")
     }
 
     @Test("Decodes legacy v1.0.0 AppSettings JSON without handBrake field cleanly")

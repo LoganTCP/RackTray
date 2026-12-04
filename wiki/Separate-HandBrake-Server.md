@@ -1,12 +1,12 @@
 # Separate HandBrake Server
 
-If your media pipeline splits ripping and encoding across two machines—for example, **ARM on a Raspberry Pi** and **HandBrake in a Docker container (like `jlesage/handbrake`) on Proxmox**—Proxmon can monitor both independently side-by-side.
+If your media pipeline splits ripping and encoding across two machines—for example, **ARM on a Raspberry Pi** and **HandBrake in a Docker container (like `jlesage/handbrake`) on Proxmox**—RackTray can monitor both independently side-by-side.
 
 > If ARM and HandBrake run on the **same** server, simply leave **Use separate HandBrake server** turned **OFF**.
 
 ## Enabling Split Mode
 
-1. Open Proxmon → **Settings** → **Disc Ripper**.
+1. Open RackTray → **Settings** → **Disc Ripper**.
 2. Toggle **Use separate HandBrake server (e.g. Docker on Proxmox)** **ON**.
 3. Choose one of the three connection methods below.
 
@@ -14,12 +14,12 @@ If your media pipeline splits ripping and encoding across two machines—for exa
 
 ## Method 1: SSH / Docker *(Recommended for Proxmox Docker Containers)*
 
-Proxmon connects non-interactively over SSH (`ssh -o BatchMode=yes -o ConnectTimeout=5`) to read `docker logs --tail 250 <container>` (or tail a specific log file on the server), requiring zero extra web services on your host.
+RackTray connects non-interactively over SSH (`ssh -o BatchMode=yes -o ConnectTimeout=5`) to read `docker logs --tail 250 <container>` (or tail a specific log file on the server), requiring zero extra web services on your host.
 
 ### 1. Set up passwordless SSH from your Mac
 If you don't already have an SSH key:
 ```bash
-ssh-keygen -t ed25519 -C "proxmon-mac"
+ssh-keygen -t ed25519 -C "racktray-mac"
 ```
 Press **Enter** through the prompts (leave passphrase empty so background polling works unattended).
 
@@ -37,12 +37,12 @@ ssh-copy-id -i ~/.ssh/id_ed25519.pub user@192.168.1.20
      ```bash
      sudo usermod -aG docker $USER
      ```
-2. Verify Proxmon's exact non-interactive command works without prompting for a password (replace `handbrake` with your container name):
+2. Verify RackTray's exact non-interactive command works without prompting for a password (replace `handbrake` with your container name):
    ```bash
    ssh -o BatchMode=yes -o ConnectTimeout=5 -i ~/.ssh/id_ed25519 user@192.168.1.20 "docker logs --tail 250 'handbrake' 2>&1"
    ```
 
-### 3. Configure in Proxmon Settings
+### 3. Configure in RackTray Settings
 - **HandBrake Source:** `SSH / Docker`
 - **Docker Host SSH:** `user@192.168.1.20`
 - **SSH Port:** `22` *(or your custom SSH port)*
@@ -52,16 +52,16 @@ ssh-copy-id -i ~/.ssh/id_ed25519.pub user@192.168.1.20
 - Click **Test HandBrake** → **Save Settings**.
 
 ### Built-in `jlesage/handbrake` Support
-Proxmon natively parses `jlesage/handbrake` log entries including:
+RackTray natively parses `jlesage/handbrake` log entries including:
 - `[autovideoconverter] Starting conversion of '/watch/Movie.mkv'` *(extracts title & resets previous completed job state)*
 - `Encoding: task 1 of 1, 64.25 % (142.3 fps, avg 138.1 fps, ETA 00h08m12s)`
-- `[autovideoconverter] Conversion ended successfully.` *(triggers a native "Proxmon — Encode Complete" notification)*
+- `[autovideoconverter] Conversion ended successfully.` *(triggers a native "RackTray — Encode Complete" notification)*
 
 ---
 
 ## Method 2: HTTP Endpoint
 
-Proxmon's **HTTP Endpoint** mode accepts **either JSON or plain-text HandBrake log output**. Because `jlesage/handbrake` serves a noVNC UI on port `5800` rather than a log API, you can expose your logs with either:
+RackTray's **HTTP Endpoint** mode accepts **either JSON or plain-text HandBrake log output**. Because `jlesage/handbrake` serves a noVNC UI on port `5800` rather than a log API, you can expose your logs with either:
 
 - **Option A — Static Nginx Container (serves `conversion.log`):**
   ```bash
@@ -73,7 +73,7 @@ Proxmon's **HTTP Endpoint** mode accepts **either JSON or plain-text HandBrake l
   Then set **HandBrake Status Endpoint URL** to `http://192.168.1.20:8099/conversion.log`.
 
 - **Option B — Tiny Python Server (reads `docker logs` on demand, supports `X-API-Key`):**
-  Serve `docker logs --tail 250 handbrake` as `text/plain` on port `8099`, optionally checking the `X-API-Key` header (entered under **Optional API Key** in Proxmon Settings, stored in Keychain).
+  Serve `docker logs --tail 250 handbrake` as `text/plain` on port `8099`, optionally checking the `X-API-Key` header (entered under **Optional API Key** in RackTray Settings, stored in Keychain).
 
 ---
 
@@ -81,7 +81,7 @@ Proxmon's **HTTP Endpoint** mode accepts **either JSON or plain-text HandBrake l
 
 If your Docker host shares HandBrake's `/config` directory over SMB/NFS:
 1. Mount the share in Finder (e.g., `/Volumes/Docker/handbrake/log/hb/conversion.log`).
-2. Select **Log File** in Proxmon Settings → click **Browse…** → choose `conversion.log`.
+2. Select **Log File** in RackTray Settings → click **Browse…** → choose `conversion.log`.
 3. Click **Test HandBrake** → **Save Settings**.
 
 ---
