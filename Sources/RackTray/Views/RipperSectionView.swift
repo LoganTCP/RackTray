@@ -9,11 +9,12 @@ public struct RipperSectionView: View {
     }
 
     public var body: some View {
-        GlassCard {
+        let palette = viewModel.themePalette
+        return GlassCard(tint: palette.cardTint) {
             MediaWorkerContentView(
                 title: viewModel.settings.handBrake.enabled ? "ARM Ripper" : "Disc Ripper",
                 systemImage: "opticaldisc",
-                tint: viewModel.settings.handBrake.enabled ? .cyan : .indigo,
+                tint: viewModel.settings.handBrake.enabled ? palette.armAccent : palette.handBrakeAccent,
                 isRefreshing: viewModel.isRefreshingRipper,
                 snapshot: viewModel.ripperSnapshot,
                 error: viewModel.ripperError,
@@ -37,11 +38,12 @@ public struct HandBrakeSectionView: View {
     }
 
     public var body: some View {
-        GlassCard {
+        let palette = viewModel.themePalette
+        return GlassCard(tint: palette.cardTint) {
             MediaWorkerContentView(
                 title: "HandBrake Server",
                 systemImage: "film.stack",
-                tint: .indigo,
+                tint: palette.handBrakeAccent,
                 isRefreshing: viewModel.isRefreshingHandBrake,
                 snapshot: viewModel.handBrakeSnapshot,
                 error: viewModel.handBrakeError,

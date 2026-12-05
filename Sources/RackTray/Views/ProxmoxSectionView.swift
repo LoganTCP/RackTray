@@ -9,7 +9,7 @@ public struct ProxmoxSectionView: View {
     }
 
     public var body: some View {
-        GlassCard {
+        GlassCard(tint: viewModel.themePalette.cardTint) {
             VStack(alignment: .leading, spacing: 10) {
                 header
 
@@ -30,7 +30,7 @@ public struct ProxmoxSectionView: View {
         HStack(spacing: 6) {
             Image(systemName: "server.rack")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(viewModel.themePalette.proxmoxAccent)
             Text(viewModel.proxmoxSnapshot?.nodeName ?? "Proxmox VE")
                 .font(.system(size: 12.5, weight: .semibold))
             if viewModel.settings.demoModeEnabled {
@@ -55,19 +55,20 @@ public struct ProxmoxSectionView: View {
     }
 
     private func metricsRow(_ snapshot: ProxmoxSnapshot) -> some View {
-        HStack(spacing: 8) {
+        let palette = viewModel.themePalette
+        return HStack(spacing: 8) {
             MetricRingView(
                 title: "CPU",
                 percent: snapshot.cpuPercent,
                 subtitle: snapshot.cpuCores > 0 ? "\(snapshot.cpuCores) threads" : "Node load",
-                baseTint: .cyan
+                baseTint: palette.cpuRing
             )
 
             MetricRingView(
                 title: "RAM",
                 percent: snapshot.memoryPercent,
                 subtitle: "\(formatBytesCompact(snapshot.memoryUsedBytes)) / \(formatBytesCompact(snapshot.memoryTotalBytes))",
-                baseTint: .blue
+                baseTint: palette.ramRing
             )
         }
     }
@@ -218,7 +219,7 @@ public struct ProxmoxSectionView: View {
             if pool.sizeBytes > 0 {
                 ProgressView(value: pool.usedRatio)
                     .progressViewStyle(.linear)
-                    .tint(pool.usedRatio > 0.85 ? .orange : .blue)
+                    .tint(pool.usedRatio > 0.85 ? .orange : viewModel.themePalette.ramRing)
                     .scaleEffect(y: 0.75)
             }
 

@@ -14,8 +14,9 @@ A native macOS Tahoe-style menu bar application built with **Swift 6** and **Swi
 - **Proxmox VE Node Status:** Live CPU & RAM gauges, watched LXC container status pills (**Jellyfin**, **Nginx**, **Portainer**, customizable + expandable all-container view), and ZFS pool health with active resilver/scrub progress and vdev error reporting. Supports host-scoped self-signed TLS certificates.
 - **ARM & Separate HandBrake Monitoring:** Monitor a combined ARM/HandBrake host **or** split your pipeline—for example, ARM on a Raspberry Pi plus a dedicated HandBrake Docker container (`jlesage/handbrake`) on Proxmox via **SSH / Docker**, **HTTP Endpoint**, or **Log File**—with independent native macOS completion notifications.
 - **One-Way Folder Backup (`rsync`):** One-click `rsync -avh --progress` backup to an SSH or mounted SMB target (strictly **without `--delete`**) with live per-file progress, throughput, ETA, cancellation, and a collapsible log drawer.
-- **Customizable & Resizable HUD:** Show or hide individual modules in Settings, drag the corner grip to resize the popover (or double-click to auto-fit all enabled modules without scrolling), and enable **Start at Login** directly from Settings.
-- **Update-Safe Config & Keychain Storage:** Non-sensitive preferences persist in `~/Library/Application Support/RackTray/config.json` (surviving app updates and reinstalls), while API secrets stay securely in **macOS Keychain**. Includes a built-in **Demo Mode** toggle.
+- **Customizable & Resizable HUD:** Show or hide individual modules in Settings, pick from **6 built-in themes + Custom color scheme** (with optional per-element hex overrides in `config.json`), choose from **9 menu bar icons**, switch Light/Dark/System appearance, drag the corner grip to resize the popover, or run the **First-Time Setup Wizard** anytime.
+- **Built-In Desktop Glass Widget:** Pin a translucent Small, Medium, or Large Tahoe Glass widget directly to your desktop wallpaper (or float above windows) for real-time Proxmox, LXC, ZFS, and media stats—no paid Apple Developer account required.
+- **Update-Safe Config & Keychain Storage:** Non-sensitive preferences persist in `~/Library/Application Support/RackTray/config.json` (surviving app updates and reinstalls), while API secrets stay securely in **macOS Keychain**. Includes a built-in **Start at Login** checkbox and **Demo Mode** toggle.
 
 ---
 
@@ -27,7 +28,7 @@ RackTray is distributed as a **Universal macOS app** supporting both **Apple Sil
 2. Double-click the `.dmg` file and **drag `RackTray.app` into `Applications`**.
 3. Launch **`RackTray.app`** — a server rack icon will appear in your macOS menu bar (no Dock icon).
    - *First-launch Gatekeeper note:* Because RackTray is ad-hoc signed rather than Apple Developer notarized, macOS may warn you on first launch. Right-click **`RackTray.app`** → **Open**, or click **Open Anyway** under **System Settings → Privacy & Security**.
-4. Click the menu bar icon → hit the **Gear** button to configure your servers, choose which modules to show, enable **Start at Login**, or toggle **Demo Mode** to preview immediately.
+4. On first launch, the **Setup Wizard** walks you through picking a theme, menu bar icon, and connecting only the modules you use (skipped modules are hidden automatically). You can also open Settings anytime via the **Gear** button or enable **Demo Mode** to preview immediately.
 
 ---
 
@@ -35,7 +36,8 @@ RackTray is distributed as a **Universal macOS app** supporting both **Apple Sil
 
 Check out the **[RackTray Wiki](https://github.com/LoganTCP/RackTray/wiki)** for step-by-step setup guides for every setting and integration:
 
-- **[Getting Started](https://github.com/LoganTCP/RackTray/wiki/Getting-Started)** — First launch, Menu Bar indicators, Demo Mode, resizable popover, and Start at Login
+- **[Getting Started](https://github.com/LoganTCP/RackTray/wiki/Getting-Started)** — First-Time Setup Wizard, Menu Bar indicators, Demo Mode, resizable popover, and Start at Login
+- **[Themes & Desktop Widget](https://github.com/LoganTCP/RackTray/wiki/Themes-and-Desktop-Widget)** — 6 theme presets, custom `config.json` color overrides, 9 menu bar icons, Light/Dark/System appearance, and the Desktop Glass Widget
 - **[Proxmox VE Setup](https://github.com/LoganTCP/RackTray/wiki/Proxmox-VE-Setup)** — Creating an API Token, `PVEAuditor` permissions, self-signed TLS, LXC pills, and ZFS monitoring
 - **[Disc Ripper (ARM) Setup](https://github.com/LoganTCP/RackTray/wiki/Disc-Ripper-ARM-Setup)** — Connecting ARM JSON endpoints or log files
 - **[Separate HandBrake Server](https://github.com/LoganTCP/RackTray/wiki/Separate-HandBrake-Server)** — Monitoring a dedicated Docker/Proxmox HandBrake server via SSH/Docker, HTTP, or Log File
@@ -68,8 +70,8 @@ swift test
 To compile an optimized Universal (`arm64` + `x86_64`) `RackTray.app` with its custom icon and drag-and-drop `.dmg` installer:
 
 ```bash
-./scripts/bundle-app.sh 1.2.0
-open dist/RackTray-v1.2.0-macos-universal.dmg
+./scripts/bundle-app.sh 1.3.0
+open dist/RackTray-v1.3.0-macos-universal.dmg
 ```
 
 ---

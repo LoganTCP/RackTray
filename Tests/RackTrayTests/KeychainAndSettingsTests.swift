@@ -117,5 +117,102 @@ struct KeychainAndSettingsTests {
         #expect(decoded.showRipperModule == true)
         #expect(decoded.showBackupModule == true)
         #expect(decoded.popoverHeight == 0.0)
+        // Existing configured users skip first-time onboarding automatically
+        #expect(decoded.hasCompletedOnboarding == true)
+        #expect(decoded.themePreset == .tahoeSunset)
+        #expect(decoded.menuBarIcon == .serverRack)
+    }
+
+    @Test("Parses and formats CustomThemeConfig hex colors cleanly")
+    func parsesAndFormatsCustomThemeHex() {
+        let parsed = CustomThemeConfig.parseHex("#FA7A24")
+        #expect(parsed != nil)
+        #expect(abs((parsed?.r ?? 0) - (250.0 / 255.0)) < 0.005)
+        #expect(abs((parsed?.g ?? 0) - (122.0 / 255.0)) < 0.005)
+        #expect(abs((parsed?.b ?? 0) - (36.0 / 255.0)) < 0.005)
+
+        let formatted = CustomThemeConfig.formatHex(r: 250.0 / 255.0, g: 122.0 / 255.0, b: 36.0 / 255.0)
+        #expect(formatted == "#FA7A24")
+        #expect(CustomThemeConfig.parseHex("invalid") == nil)
+    }
+
+    @Test("Survives hand-edited invalid themePreset in config.json without wiping server settings")
+    func survivesInvalidThemePresetInConfig() throws {
+        let handEditedJSON = """
+        {
+          "proxmoxHostURL": "https://192.168.1.10:8006",
+          "proxmoxTokenID": "root@pam!racktray",
+          "themePreset": "default",
+          "appearanceMode": "invalid_mode",
+          "hasCompletedOnboarding": true
+        }
+        """
+
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(handEditedJSON.utf8))
+        #expect(decoded.proxmoxHostURL == "https://192.168.1.10:8006")
+        #expect(decoded.proxmoxTokenID == "root@pam!racktray")
+        #expect(decoded.themePreset == .tahoeSunset)
+        #expect(decoded.appearanceMode == .system)
+        #expect(decoded.hasCompletedOnboarding == true)
+    }
+
+    @Test("Splits and composes EndpointURLParts with plain-text defaults and IPv6 bracketing")
+    func splitsAndComposesEndpointURLParts() {
+        // Empty input fills defaults but leaves host blank and composes to empty string
+        let pveDefault = EndpointURLParts.parse("", defaultScheme: .https, defaultPort: "8006")
+        #expect(pveDefault.scheme == .https)
+        #expect(pveDefault.host == "")
+        #expect(pveDefault.port == "8006")
+        #expect(pveDefault.composedURLString(includePath: false) == "")
+
+        var pveFilled = pveDefault
+        pveFilled.host = "192.168.1.10"
+        #expect(pveFilled.composedURLString(includePath: false) == "https://192.168.1.10:8006")
+
+        // ARM endpoint defaults & IPv6 round-trip
+        let armDefault = EndpointURLParts.parse("", defaultScheme: .http, defaultPort: "8080", defaultPath: "/json?mode=joblist")
+        #expect(armDefault.scheme == .http)
+        #expect(armDefault.host == "")
+        #expect(armDefault.port == "8080")
+        #expect(armDefault.path == "/json?mode=joblist")
+        #expect(armDefault.composedURLString(includePath: true) == "")
+
+        let armIPv6 = EndpointURLParts.parse("http://[fd7a:115c:a1e0::1]:8080/json?mode=joblist", defaultScheme: .http, defaultPort: "8080", defaultPath: "/json?mode=joblist")
+        #expect(armIPv6.scheme == .http)
+        #expect(armIPv6.host == "fd7a:115c:a1e0::1")
+        #expect(armIPv6.port == "8080")
+        #expect(armIPv6.path == "/json?mode=joblist")
+        #expect(armIPv6.composedURLString(includePath: true) == "http://[fd7a:115c:a1e0::1]:8080/json?mode=joblist")
+    }
+
+    @Test("Splits and composes SSHTargetParts and SSHBackupTargetParts cleanly")
+    func splitsAndComposesSSHTargetParts() {
+        let emptySSH = SSHTargetParts.parse("", defaultUser: "root")
+        #expect(emptySSH.user == "root")
+        #expect(emptySSH.host == "")
+        #expect(emptySSH.composedTarget() == "")
+
+        let parsedSSH = SSHTargetParts.parse("logan@192.168.1.20")
+        #expect(parsedSSH.user == "logan")
+        #expect(parsedSSH.host == "192.168.1.20")
+        #expect(parsedSSH.composedTarget() == "logan@192.168.1.20")
+
+        let emptyBackup = SSHBackupTargetParts.parse("", defaultUser: "root", defaultRemotePath: "/mnt/backups/")
+        #expect(emptyBackup.user == "root")
+        #expect(emptyBackup.host == "")
+        #expect(emptyBackup.remotePath == "/mnt/backups/")
+        #expect(emptyBackup.composedTarget() == "")
+
+        let parsedBackup = SSHBackupTargetParts.parse("logan@192.168.1.30:/tank/backups/")
+        #expect(parsedBackup.user == "logan")
+        #expect(parsedBackup.host == "192.168.1.30")
+        #expect(parsedBackup.remotePath == "/tank/backups/")
+        #expect(parsedBackup.composedTarget() == "logan@192.168.1.30:/tank/backups/")
+
+        // Local SMB path should not pollute SSH backup host
+        let smbIgnored = SSHBackupTargetParts.parse("/Volumes/Backups/Docs")
+        #expect(smbIgnored.user == "root")
+        #expect(smbIgnored.host == "")
+        #expect(smbIgnored.remotePath == "/mnt/backups/")
     }
 }

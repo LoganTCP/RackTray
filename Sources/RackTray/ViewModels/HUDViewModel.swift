@@ -21,6 +21,21 @@ public final class HUDViewModel {
     // MARK: - Settings & Secrets
 
     public var settings: AppSettings
+    public var proxmoxEndpoint: EndpointURLParts {
+        didSet { syncProxmoxEndpointToSettings() }
+    }
+    public var armEndpoint: EndpointURLParts {
+        didSet { syncARMEndpointToSettings() }
+    }
+    public var handBrakeHTTPEndpoint: EndpointURLParts {
+        didSet { syncHandBrakeHTTPEndpointToSettings() }
+    }
+    public var handBrakeSSHEndpoint: SSHTargetParts {
+        didSet { syncHandBrakeSSHEndpointToSettings() }
+    }
+    public var backupSSHEndpoint: SSHBackupTargetParts {
+        didSet { syncBackupSSHEndpointToSettings() }
+    }
     public var proxmoxTokenSecret: String = ""
     public var ripperAPIKey: String = ""
     public var handBrakeAPIKey: String = ""
@@ -67,6 +82,13 @@ public final class HUDViewModel {
     public var onRequestAutoFit: (() -> Void)?
     public var onResetPopoverSize: (() -> Void)?
     public var onModalPickerStateChange: ((Bool) -> Void)?
+    public var onDesktopWidgetChanged: (() -> Void)?
+    public var onDesktopWidgetDragStart: (() -> Void)?
+    public var onDesktopWidgetDragMove: ((CGFloat, CGFloat) -> Void)?
+    public var onDesktopWidgetDragEnd: (() -> Void)?
+    public var onLookAndFeelChanged: (() -> Void)?
+    public var onRequestOpenWizard: (() -> Void)?
+    public var onRequestOpenPopover: (() -> Void)?
 
     // MARK: - Services
 
@@ -83,12 +105,70 @@ public final class HUDViewModel {
 
     public init(settingsStore: SettingsStore = SettingsStore()) {
         self.settingsStore = settingsStore
-        self.settings = settingsStore.loadSettings()
+        let loaded = settingsStore.loadSettings()
+        self.settings = loaded
+        self.proxmoxEndpoint = EndpointURLParts.parse(
+            loaded.proxmoxHostURL,
+            defaultScheme: .https,
+            defaultPort: "8006",
+            defaultPath: ""
+        )
+        self.armEndpoint = EndpointURLParts.parse(
+            loaded.ripperEndpointURL,
+            defaultScheme: .http,
+            defaultPort: "8080",
+            defaultPath: "/json?mode=joblist"
+        )
+        self.handBrakeHTTPEndpoint = EndpointURLParts.parse(
+            loaded.handBrake.endpointURL,
+            defaultScheme: .http,
+            defaultPort: "5800",
+            defaultPath: "/status"
+        )
+        self.handBrakeSSHEndpoint = SSHTargetParts.parse(
+            loaded.handBrake.sshTarget,
+            defaultUser: "root"
+        )
+        self.backupSSHEndpoint = SSHBackupTargetParts.parse(
+            loaded.offload.targetType == .ssh ? loaded.offload.destinationTarget : "",
+            defaultUser: "root",
+            defaultRemotePath: "/mnt/backups/"
+        )
         self.proxmoxTokenSecret = (try? settingsStore.loadProxmoxTokenSecret()) ?? ""
         self.ripperAPIKey = (try? settingsStore.loadRipperAPIKey()) ?? ""
         self.handBrakeAPIKey = (try? settingsStore.loadHandBrakeAPIKey()) ?? ""
         self.startAtLogin = loginItemService.isEnabled
         self.loginItemFeedback = loginItemService.statusNote
+    }
+
+    public func syncProxmoxEndpointToSettings() {
+        settings.proxmoxHostURL = proxmoxEndpoint.composedURLString(includePath: false)
+    }
+
+    public func syncARMEndpointToSettings() {
+        settings.ripperEndpointURL = armEndpoint.composedURLString(includePath: true)
+    }
+
+    public func syncHandBrakeHTTPEndpointToSettings() {
+        settings.handBrake.endpointURL = handBrakeHTTPEndpoint.composedURLString(includePath: true)
+    }
+
+    public func syncHandBrakeSSHEndpointToSettings() {
+        settings.handBrake.sshTarget = handBrakeSSHEndpoint.composedTarget()
+    }
+
+    public func syncBackupSSHEndpointToSettings() {
+        if settings.offload.targetType == .ssh {
+            settings.offload.destinationTarget = backupSSHEndpoint.composedTarget()
+        }
+    }
+
+    public func syncAllEndpointPartsToSettings() {
+        syncProxmoxEndpointToSettings()
+        syncARMEndpointToSettings()
+        syncHandBrakeHTTPEndpointToSettings()
+        syncHandBrakeSSHEndpointToSettings()
+        syncBackupSSHEndpointToSettings()
     }
 
     public var isLoginItemAvailable: Bool {
@@ -144,6 +224,44 @@ public final class HUDViewModel {
         onRequestAutoFit?()
     }
 
+    public func updateDesktopWidget(_ config: DesktopWidgetConfig) {
+        settings.desktopWidget = config
+        try? settingsStore.saveSettings(settings)
+        onDesktopWidgetChanged?()
+    }
+
+    public func saveDesktopWidgetPosition(x: Double, y: Double) {
+        settings.desktopWidget.originX = x
+        settings.desktopWidget.originY = y
+        try? settingsStore.saveSettings(settings)
+    }
+
+    public var themePalette: RackTrayPalette {
+        RackTrayPalette.resolve(from: settings)
+    }
+
+    public func applyLookAndFeel() {
+        try? settingsStore.saveSettings(settings)
+        onLookAndFeelChanged?()
+        onDesktopWidgetChanged?()
+    }
+
+    public func completeOnboarding() {
+        syncAllEndpointPartsToSettings()
+        settings.hasCompletedOnboarding = true
+        // Disable Demo Mode automatically when finishing setup with any configured real module
+        if settings.isProxmoxConfigured || settings.isRipperConfigured || settings.isHandBrakeConfigured || settings.offload.isConfigured {
+            settings.demoModeEnabled = false
+        }
+        saveSettings()
+        onLookAndFeelChanged?()
+        onDesktopWidgetChanged?()
+    }
+
+    public func openSetupWizard() {
+        onRequestOpenWizard?()
+    }
+
     // MARK: - Computed Menu Bar State
 
     public var menuBarSymbolName: String {
@@ -159,7 +277,7 @@ public final class HUDViewModel {
         if settings.showProxmoxModule, proxmoxSnapshot?.hasZFSAlert == true {
             return "exclamationmark.triangle.fill"
         }
-        return "server.rack"
+        return settings.menuBarIcon.symbolName
     }
 
     public var menuBarBadgeText: String? {
@@ -330,6 +448,7 @@ public final class HUDViewModel {
     // MARK: - Settings Persistence & Tests
 
     public func saveSettings() {
+        syncAllEndpointPartsToSettings()
         do {
             try settingsStore.saveSettings(settings)
             try settingsStore.saveProxmoxTokenSecret(proxmoxTokenSecret)
@@ -349,6 +468,8 @@ public final class HUDViewModel {
     }
 
     public func testHandBrakeConnection() async {
+        syncHandBrakeHTTPEndpointToSettings()
+        syncHandBrakeSSHEndpointToSettings()
         isTestingHandBrake = true
         handBrakeTestResultMessage = nil
         defer { isTestingHandBrake = false }
@@ -367,6 +488,7 @@ public final class HUDViewModel {
     }
 
     public func testProxmoxConnection() async {
+        syncProxmoxEndpointToSettings()
         isTestingProxmox = true
         proxmoxTestResultMessage = nil
         defer { isTestingProxmox = false }

@@ -9,21 +9,22 @@ public struct OffloadSectionView: View {
     }
 
     public var body: some View {
-        GlassCard {
+        let accent = viewModel.themePalette.backupAccent
+        return GlassCard(tint: viewModel.themePalette.cardTint) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.up.forward.app.fill")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(accent)
                     Text("Folder Backup")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     Text("One-Way · No --delete")
                         .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(.teal.opacity(0.14), in: Capsule())
+                        .background(accent.opacity(0.14), in: Capsule())
                 }
 
                 if viewModel.settings.offload.isConfigured {
@@ -81,7 +82,7 @@ public struct OffloadSectionView: View {
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.teal)
+                    .tint(viewModel.themePalette.backupAccent)
                     .controlSize(.small)
                 }
             }

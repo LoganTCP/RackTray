@@ -410,12 +410,47 @@ tell application "Finder"
         open
         update without registering applications
         delay 2
-        close
     end tell
 end tell
 APPLESCRIPT
 
+    # Mark the mounted HFS+ volume root (CNID 2) to auto-open its Finder window when mounted.
+    # Note: `bless --openfolder` is disabled on Apple Silicon, so we set HFS+ volume finderInfo[2] = 2
+    # (big-endian kHFSRootFolderID) directly via Darwin setattrlist(2).
+    /usr/bin/python3 - "${MOUNT_POINT}" << 'PYEOF' || true
+import ctypes, struct, sys
+
+mount_point = sys.argv[1].encode("utf-8")
+libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+
+class AttrList(ctypes.Structure):
+    _fields_ = [
+        ("bitmapcount", ctypes.c_ushort),
+        ("reserved", ctypes.c_ushort),
+        ("commonattr", ctypes.c_uint32),
+        ("volattr", ctypes.c_uint32),
+        ("dirattr", ctypes.c_uint32),
+        ("fileattr", ctypes.c_uint32),
+        ("forkattr", ctypes.c_uint32),
+    ]
+
+ATTR_BIT_MAP_COUNT = 5
+ATTR_CMN_FNDRINFO = 0x00004000
+ATTR_VOL_INFO = 0x80000000
+
+al = AttrList(ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_FNDRINFO, ATTR_VOL_INFO, 0, 0, 0)
+buf = ctypes.create_string_buffer(4 + 32)
+if libc.getattrlist(mount_point, ctypes.byref(al), buf, ctypes.sizeof(buf), 0) == 0:
+    vals = list(struct.unpack(">8I", buf.raw[4:36]))
+    vals[2] = 2  # kHFSRootFolderID -> auto-open root window on mount
+    updated = struct.pack(">8I", *vals)
+    rc = libc.setattrlist(mount_point, ctypes.byref(al), updated, 32, 0)
+    if rc == 0:
+        print("Set HFS+ volume auto-open folder (finderInfo[2] = 2)")
+PYEOF
+
     sync
+    sleep 1
     hdiutil detach "${MOUNT_POINT}" -quiet || hdiutil detach "${MOUNT_POINT}" -force -quiet
     MOUNT_POINT=""
 fi

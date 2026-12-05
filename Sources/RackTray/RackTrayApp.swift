@@ -10,6 +10,8 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var hostingController: NSHostingController<PopoverRootView>!
+    private var desktopWidgetController: DesktopWidgetController!
+    private var setupWizardController: SetupWizardController!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Keep RackTray strictly in the macOS menu bar with no Dock icon
@@ -17,10 +19,18 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
         setupPopover()
         setupStatusItem()
+        desktopWidgetController = DesktopWidgetController(viewModel: viewModel)
+        setupWizardController = SetupWizardController(viewModel: viewModel)
         wireViewModelCallbacks()
 
         viewModel.startMonitoring()
+        applyAppearance()
+        desktopWidgetController.syncWithSettings()
         observeMenuBarAppearance()
+
+        if !viewModel.settings.hasCompletedOnboarding {
+            setupWizardController.present()
+        }
     }
 
     // MARK: - Setup
@@ -67,6 +77,44 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             // Prevent the transient popover from closing while NSOpenPanel is presented
             self?.popover.behavior = isOpen ? .applicationDefined : .transient
         }
+        viewModel.onDesktopWidgetChanged = { [weak self] in
+            self?.desktopWidgetController?.syncWithSettings()
+        }
+        viewModel.onDesktopWidgetDragStart = { [weak self] in
+            self?.desktopWidgetController?.beginDrag()
+        }
+        viewModel.onDesktopWidgetDragMove = { [weak self] dx, dy in
+            self?.desktopWidgetController?.updateDrag(deltaX: dx, deltaY: dy)
+        }
+        viewModel.onDesktopWidgetDragEnd = { [weak self] in
+            self?.desktopWidgetController?.endDrag()
+        }
+        viewModel.onLookAndFeelChanged = { [weak self] in
+            self?.applyAppearance()
+            self?.updateStatusButton()
+        }
+        viewModel.onRequestOpenWizard = { [weak self] in
+            if self?.popover.isShown == true {
+                self?.popover.performClose(nil)
+            }
+            self?.setupWizardController?.confirmAndPresent()
+        }
+        viewModel.onRequestOpenPopover = { [weak self] in
+            self?.viewModel.activeTab = .dashboard
+            self?.showPopover()
+        }
+    }
+
+    private func applyAppearance() {
+        let appearance = RackTrayPalette.nsAppearance(for: viewModel.settings.appearanceMode)
+        // Drive appearance via AppKit NSAppearance (nil = live macOS system appearance) rather than
+        // SwiftUI .preferredColorScheme(nil), which can leave hosted views stuck in Light mode on macOS.
+        NSApp.appearance = appearance
+        popover?.appearance = appearance
+        hostingController?.view.appearance = appearance
+        hostingController?.view.needsDisplay = true
+        desktopWidgetController?.syncWithSettings()
+        setupWizardController?.syncAppearance()
     }
 
     // MARK: - Reactive Menu Bar Icon & Auto-Fit Observation
@@ -83,6 +131,9 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             _ = viewModel.settings.showHandBrakeModule
             _ = viewModel.settings.showBackupModule
             _ = viewModel.settings.handBrake.enabled
+            _ = viewModel.settings.menuBarIcon
+            _ = viewModel.settings.appearanceMode
+            _ = viewModel.settings.themePreset
             _ = viewModel.proxmoxSnapshot
             _ = viewModel.ripperSnapshot
             _ = viewModel.handBrakeSnapshot
@@ -157,6 +208,14 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
         menu.addItem(.separator())
 
+        let widgetItem = NSMenuItem(
+            title: viewModel.settings.desktopWidget.enabled ? "Hide Desktop Widget" : "Show Desktop Widget",
+            action: #selector(menuToggleDesktopWidget),
+            keyEquivalent: ""
+        )
+        widgetItem.target = self
+        menu.addItem(widgetItem)
+
         let resetSizeItem = NSMenuItem(title: "Reset Popover Size", action: #selector(menuResetSize), keyEquivalent: "")
         resetSizeItem.target = self
         menu.addItem(resetSizeItem)
@@ -185,6 +244,12 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     @objc private func menuOpenSettings() {
         viewModel.activeTab = .settings
         showPopover()
+    }
+
+    @objc private func menuToggleDesktopWidget() {
+        var next = viewModel.settings.desktopWidget
+        next.enabled.toggle()
+        viewModel.updateDesktopWidget(next)
     }
 
     @objc private func menuResetSize() {

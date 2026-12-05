@@ -5,15 +5,18 @@ import SwiftUI
 public struct GlassCard<Content: View>: View {
     private let cornerRadius: CGFloat
     private let padding: CGFloat
+    private let tint: Color?
     private let content: Content
 
     public init(
         cornerRadius: CGFloat = 14,
         padding: CGFloat = 12,
+        tint: Color? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.cornerRadius = cornerRadius
         self.padding = padding
+        self.tint = tint
         self.content = content()
     }
 
@@ -25,6 +28,7 @@ public struct GlassCard<Content: View>: View {
             content
                 .padding(padding)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background(tint ?? Color.clear, in: shape)
                 .glassEffect(.regular, in: shape)
                 .overlay(
                     shape
@@ -43,6 +47,7 @@ public struct GlassCard<Content: View>: View {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.ultraThinMaterial, in: shape)
+            .background(tint ?? Color.clear, in: shape)
             .overlay(
                 shape
                     .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)

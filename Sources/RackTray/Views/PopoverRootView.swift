@@ -82,18 +82,19 @@ public struct PopoverRootView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 8) {
+        let palette = viewModel.themePalette
+        return HStack(spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [.orange.opacity(0.9), .indigo.opacity(0.85)],
+                            colors: [palette.primary.opacity(0.92), palette.secondary.opacity(0.88)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
                     )
                     .frame(width: 26, height: 26)
-                Image(systemName: "server.rack")
+                Image(systemName: viewModel.settings.menuBarIcon.symbolName)
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.white)
             }
