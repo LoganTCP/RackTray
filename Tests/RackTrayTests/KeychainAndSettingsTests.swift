@@ -121,6 +121,10 @@ struct KeychainAndSettingsTests {
         #expect(decoded.hasCompletedOnboarding == true)
         #expect(decoded.themePreset == .tahoeSunset)
         #expect(decoded.menuBarIcon == .serverRack)
+        #expect(decoded.notifyOnMissedBackupCatchUp == true)
+        #expect(decoded.checkForUpdatesOnStart == true)
+        #expect(decoded.automaticallyInstallUpdates == false)
+        #expect(decoded.offload.schedule.runMissedOnWakeOrLaunch == false)
     }
 
     @Test("Parses and formats CustomThemeConfig hex colors cleanly")
@@ -246,6 +250,55 @@ struct KeychainAndSettingsTests {
         let disabled = BackupScheduleConfig(frequency: .disabled, hour: 2, minute: 0)
         #expect(disabled.isDue(now: now, calendar: cal) == false)
         #expect(disabled.nextRunDate(after: now, calendar: cal) == nil)
+
+        // Missed scheduled backup catch-up logic
+        let morningWake = now.addingTimeInterval(6 * 3600) // 08:01:30 UTC (6 hours after 02:00 slot)
+        let yesterday = now.addingTimeInterval(-24 * 3600)
+
+        // 1. With catch-up enabled and a prior run yesterday -> catches up on today's missed 02:00 slot
+        var catchUpAfterPrior = BackupScheduleConfig(
+            frequency: .daily,
+            hour: 2,
+            minute: 0,
+            lastScheduledRunAt: yesterday,
+            runMissedOnWakeOrLaunch: true
+        )
+        if case .missedCatchUp(let missedSlot) = catchUpAfterPrior.dueReason(now: morningWake, calendar: cal) {
+            #expect(cal.component(.hour, from: missedSlot) == 2)
+            #expect(cal.component(.day, from: missedSlot) == 6)
+        } else {
+            Issue.record("Expected missedCatchUp reason after wake")
+        }
+
+        // Once caught up, does not fire again for the same slot
+        catchUpAfterPrior.lastScheduledRunAt = morningWake
+        #expect(catchUpAfterPrior.dueReason(now: morningWake.addingTimeInterval(600), calendar: cal) == nil)
+
+        // 2. Newly armed AFTER today's 02:00 slot (e.g. enabled at 05:00) -> does NOT immediately misfire
+        let newlyArmed = BackupScheduleConfig(
+            frequency: .daily,
+            hour: 2,
+            minute: 0,
+            lastScheduledRunAt: nil,
+            runMissedOnWakeOrLaunch: true,
+            scheduleEnabledAt: now.addingTimeInterval(3 * 3600)
+        )
+        #expect(newlyArmed.dueReason(now: morningWake, calendar: cal) == nil)
+
+        // 3. Armed BEFORE today's 02:00 slot (e.g. enabled yesterday) with no prior run yet -> catches up
+        let armedBeforeSlot = BackupScheduleConfig(
+            frequency: .daily,
+            hour: 2,
+            minute: 0,
+            lastScheduledRunAt: nil,
+            runMissedOnWakeOrLaunch: true,
+            scheduleEnabledAt: yesterday
+        )
+        if case .missedCatchUp = armedBeforeSlot.dueReason(now: morningWake, calendar: cal) {
+            // Expected
+        } else {
+            Issue.record("Expected missedCatchUp when schedule was armed prior to the missed slot")
+        }
     }
 
     @Test("Resolves module Web GUI, SSH SMB mount URLs, and default GitHub shortcut")

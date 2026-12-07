@@ -1,3 +1,4 @@
+import AppKit
 import RackTrayCore
 import SwiftUI
 
@@ -38,12 +39,13 @@ public struct OffloadSectionView: View {
                         .help("Automatic scheduled backup")
                     }
 
-                    Text("One-Way · No --delete")
+                    let isCleanupRunning = viewModel.offloadState.isRunning && viewModel.activeOffloadMode == .serverCleanup
+                    Text(isCleanupRunning ? "Server Cleanup · --delete" : "One-Way · No --delete")
                         .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .foregroundStyle(accent)
+                        .foregroundStyle(isCleanupRunning ? .orange : accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(accent.opacity(0.14), in: Capsule())
+                        .background((isCleanupRunning ? Color.orange : accent).opacity(0.14), in: Capsule())
 
                     if viewModel.settings.offload.isConfigured {
                         Button {
@@ -143,15 +145,53 @@ public struct OffloadSectionView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 } else {
-                    Button {
-                        viewModel.startOffload()
-                    } label: {
-                        Label("Back Up", systemImage: "paperplane.fill")
-                            .font(.system(size: 11, weight: .semibold))
+                    HStack(spacing: 4) {
+                        Button {
+                            viewModel.startOffload()
+                        } label: {
+                            Label("Back Up", systemImage: "paperplane.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(viewModel.themePalette.backupAccent)
+                        .controlSize(.small)
+
+                        // Overlay transparent Menu over a styled pill button (Tahoe quirk: borderlessButton strips styling)
+                        ZStack {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 22)
+                                .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(.primary.opacity(0.12), lineWidth: 0.6)
+                                )
+
+                            Menu {
+                                Button(role: .destructive) {
+                                    confirmAndStartServerCleanup()
+                                } label: {
+                                    Label("Clean Up Server Copy…", systemImage: "trash")
+                                }
+
+                                Divider()
+
+                                Button {
+                                    viewModel.openSettings(section: .backup)
+                                } label: {
+                                    Label("Backup Settings…", systemImage: "slider.horizontal.3")
+                                }
+                            } label: {
+                                Color.clear
+                                    .frame(width: 24, height: 22)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .frame(width: 24, height: 22)
+                        }
+                        .help("More backup actions (One-Time Server Cleanup)")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(viewModel.themePalette.backupAccent)
-                    .controlSize(.small)
                 }
             }
 
@@ -198,37 +238,94 @@ public struct OffloadSectionView: View {
             EmptyView()
 
         case .running(let progress):
+            let isCleanup = viewModel.activeOffloadMode == .serverCleanup
+            let runTint: Color = isCleanup ? .orange : .teal
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.75)
-                    Text(progress.currentFile ?? "Scanning files…")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    if let rate = progress.transferRate {
-                        Text(rate)
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.teal)
+                if isCleanup {
+                    HStack(spacing: 4) {
+                        Image(systemName: "trash.circle.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        Text("One-time server cleanup (--delete --delete-excluded)")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        Spacer()
                     }
                 }
 
-                if let pct = progress.filePercent {
-                    ProgressView(value: pct / 100.0)
+                // Total / Overall Progress Bar
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.75)
+                        Text(isCleanup ? "Total Cleanup" : "Total Progress")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        if let totalItems = progress.totalItemsCount {
+                            Text("\(progress.checkedItemsCount)/\(totalItems)")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let totalPct = progress.totalPercent {
+                            Text("\(Int(totalPct.rounded()))%")
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(runTint)
+                        } else {
+                            Text("Scanning…")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let totalPct = progress.totalPercent {
+                        ProgressView(value: totalPct / 100.0)
+                            .progressViewStyle(.linear)
+                            .tint(runTint)
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .tint(runTint)
+                    }
+                }
+
+                // Current File Progress Bar
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(progress.currentFile ?? (isCleanup ? "Scanning server copy…" : "Preparing file list…"))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        if let pct = progress.filePercent {
+                            Text("\(Int(pct.rounded()))%")
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        if let rate = progress.transferRate {
+                            Text(rate)
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(runTint)
+                        }
+                    }
+
+                    ProgressView(value: (progress.filePercent ?? 0.0) / 100.0)
                         .progressViewStyle(.linear)
-                        .tint(.teal)
-                } else {
-                    ProgressView()
-                        .progressViewStyle(.linear)
-                        .tint(.teal)
+                        .tint(runTint.opacity(progress.filePercent != nil ? 0.72 : 0.35))
+                        .controlSize(.small)
                 }
 
                 HStack {
-                    Text("\(progress.filesTransferredCount) transferred")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    if isCleanup && progress.deletedItemsCount > 0 {
+                        Text("\(progress.deletedItemsCount) removed · \(progress.filesTransferredCount) transferred")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("\(progress.filesTransferredCount) transferred")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
                     if let bytes = progress.transferredBytesText {
                         Text("· \(bytes)")
                             .font(.system(size: 10, design: .monospaced))
@@ -248,7 +345,7 @@ public struct OffloadSectionView: View {
                         }
                         .font(.system(size: 10, weight: .medium))
                         .buttonStyle(.plain)
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(runTint)
                     }
                 }
 
@@ -269,7 +366,7 @@ public struct OffloadSectionView: View {
                 }
             }
             .padding(8)
-            .background(.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(runTint.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
         case .succeeded(let summary, let completedAt, _, let skippedItems):
             if skippedItems.isEmpty {
@@ -500,6 +597,38 @@ public struct OffloadSectionView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+        }
+    }
+
+    private func confirmAndStartServerCleanup() {
+        viewModel.onModalPickerStateChange?(true)
+        defer { viewModel.onModalPickerStateChange?(false) }
+
+        let destination = viewModel.settings.offload.destinationTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        let excludeCount = viewModel.settings.offload.excludePatterns.count
+        let excludeNote = excludeCount > 0
+            ? "and any stale server copies matching your \(excludeCount) excluded pattern(s) "
+            : ""
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Are you sure you want to clean up the server copy?"
+        alert.informativeText = """
+        This runs a one-time rsync pass with --delete --delete-excluded against:
+        \(destination)
+
+        Files removed from your Mac \(excludeNote)will be permanently deleted from the destination server. Your local Mac files are never touched, and normal / scheduled backups remain strictly one-way (no --delete).
+        """
+        let cleanButton = alert.addButton(withTitle: "Clean Up Server")
+        cleanButton.hasDestructiveAction = true
+        cleanButton.keyEquivalent = ""
+
+        let cancelButton = alert.addButton(withTitle: "Cancel")
+        cancelButton.keyEquivalent = "\r"
+
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            viewModel.startServerCleanupSync()
         }
     }
 

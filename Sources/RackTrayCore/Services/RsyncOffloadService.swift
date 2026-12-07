@@ -165,6 +165,7 @@ public actor RsyncOffloadService {
 
     public func runOffload(
         config: OffloadConfig,
+        mode: OffloadTransferMode = .oneWayBackup,
         onEvent: @escaping @Sendable (RsyncRunEvent) -> Void
     ) async {
         guard activeProcess?.isRunning != true else {
@@ -174,7 +175,12 @@ public actor RsyncOffloadService {
 
         let invocation: RsyncInvocation
         do {
-            invocation = try RsyncCommandBuilder.build(config: config, validateFilesystem: true)
+            switch mode {
+            case .oneWayBackup:
+                invocation = try RsyncCommandBuilder.build(config: config, validateFilesystem: true)
+            case .serverCleanup:
+                invocation = try RsyncCommandBuilder.buildCleanupSync(config: config, validateFilesystem: true)
+            }
         } catch {
             onEvent(.failed(message: error.localizedDescription, troubleItems: [], errorLog: []))
             return
@@ -282,18 +288,39 @@ public actor RsyncOffloadService {
         let summaryLine = finalProgress.recentLines.last(where: { $0.lowercased().hasPrefix("sent ") })
 
         if exitStatus == 0 {
-            let summary = summaryLine
-                ?? (finalProgress.filesTransferredCount > 0
-                    ? "Synced \(finalProgress.filesTransferredCount) file(s)"
-                    : "Destination already up to date")
+            let summary: String
+            if mode == .serverCleanup {
+                var parts: [String] = []
+                if finalProgress.deletedItemsCount > 0 {
+                    parts.append("Removed \(finalProgress.deletedItemsCount) stale item(s)")
+                }
+                if finalProgress.filesTransferredCount > 0 {
+                    parts.append("Synced \(finalProgress.filesTransferredCount) file(s)")
+                }
+                summary = parts.isEmpty
+                    ? "Server copy already clean"
+                    : parts.joined(separator: " · ")
+            } else {
+                summary = summaryLine
+                    ?? (finalProgress.filesTransferredCount > 0
+                        ? "Synced \(finalProgress.filesTransferredCount) file(s)"
+                        : "Destination already up to date")
+            }
             onEvent(.completed(summary: summary, filesCount: finalProgress.filesTransferredCount, skippedItems: []))
         } else if (exitStatus == 23 || exitStatus == 24) && summaryLine != nil {
             // rsync completed the transfer phase and printed its final `sent ...` summary,
             // only skipping unreadable/vanished items along the way.
             let skipCount = max(troubleItems.count, 1)
-            let base = finalProgress.filesTransferredCount > 0
-                ? "Synced \(finalProgress.filesTransferredCount) file(s)"
-                : "Transfer finished"
+            let base: String
+            if mode == .serverCleanup {
+                base = finalProgress.deletedItemsCount > 0
+                    ? "Removed \(finalProgress.deletedItemsCount) item(s)"
+                    : "Cleanup finished"
+            } else {
+                base = finalProgress.filesTransferredCount > 0
+                    ? "Synced \(finalProgress.filesTransferredCount) file(s)"
+                    : "Transfer finished"
+            }
             let summary = "\(base) · \(skipCount) skipped"
             onEvent(.completed(summary: summary, filesCount: finalProgress.filesTransferredCount, skippedItems: troubleItems))
         } else {

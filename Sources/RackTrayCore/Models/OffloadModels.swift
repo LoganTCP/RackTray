@@ -32,6 +32,16 @@ public enum BackupScheduleFrequency: String, Codable, Sendable, CaseIterable, Id
     }
 }
 
+public enum BackupDueReason: Sendable, Equatable {
+    case scheduledWindow
+    case missedCatchUp(missedSlot: Date)
+}
+
+public enum OffloadTransferMode: String, Sendable, Equatable {
+    case oneWayBackup
+    case serverCleanup
+}
+
 public struct BackupScheduleConfig: Codable, Sendable, Equatable {
     public var frequency: BackupScheduleFrequency
     /// 0...23 (used for daily & weekly)
@@ -41,19 +51,28 @@ public struct BackupScheduleConfig: Codable, Sendable, Equatable {
     /// 1 = Sunday ... 7 = Saturday (used for weekly)
     public var weekday: Int
     public var lastScheduledRunAt: Date?
+    /// When true, catches up on a missed scheduled backup after Mac wake or next app launch.
+    public var runMissedOnWakeOrLaunch: Bool
+    /// Timestamp when the current schedule / catch-up baseline was armed so enabling a schedule
+    /// does not immediately trigger a past slot from before it was enabled.
+    public var scheduleEnabledAt: Date?
 
     public init(
         frequency: BackupScheduleFrequency = .disabled,
         hour: Int = 2,
         minute: Int = 0,
         weekday: Int = 1,
-        lastScheduledRunAt: Date? = nil
+        lastScheduledRunAt: Date? = nil,
+        runMissedOnWakeOrLaunch: Bool = false,
+        scheduleEnabledAt: Date? = nil
     ) {
         self.frequency = frequency
         self.hour = min(max(hour, 0), 23)
         self.minute = min(max(minute, 0), 59)
         self.weekday = min(max(weekday, 1), 7)
         self.lastScheduledRunAt = lastScheduledRunAt
+        self.runMissedOnWakeOrLaunch = runMissedOnWakeOrLaunch
+        self.scheduleEnabledAt = scheduleEnabledAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -66,6 +85,8 @@ public struct BackupScheduleConfig: Codable, Sendable, Equatable {
         self.minute = min(max(rawMinute, 0), 59)
         self.weekday = min(max(rawWeekday, 1), 7)
         self.lastScheduledRunAt = try? c.decodeIfPresent(Date.self, forKey: .lastScheduledRunAt)
+        self.runMissedOnWakeOrLaunch = (try? c.decodeIfPresent(Bool.self, forKey: .runMissedOnWakeOrLaunch)) ?? false
+        self.scheduleEnabledAt = try? c.decodeIfPresent(Date.self, forKey: .scheduleEnabledAt)
     }
 
     public var isEnabled: Bool {
@@ -162,22 +183,38 @@ public struct BackupScheduleConfig: Codable, Sendable, Equatable {
         )
     }
 
-    /// Returns true if the current scheduled window (`mostRecentScheduledDate`) is within the last 5 minutes
-    /// and has not already executed (`lastScheduledRunAt`).
-    public func isDue(now: Date = Date(), calendar: Calendar = .current) -> Bool {
+    /// Evaluates whether a scheduled backup should run right now, distinguishing between
+    /// an on-time 5-minute trigger window and an opted-in missed-schedule catch-up run.
+    public func dueReason(now: Date = Date(), calendar: Calendar = .current) -> BackupDueReason? {
         guard let slot = mostRecentScheduledDate(atOrBefore: now, calendar: calendar) else {
-            return false
-        }
-        let elapsed = now.timeIntervalSince(slot)
-        // Fire within a 5-minute grace window of the scheduled slot so waking/polling doesn't miss it,
-        // while avoiding unexpected catch-up runs hours later when launching the Mac.
-        guard elapsed >= 0 && elapsed < 300 else {
-            return false
+            return nil
         }
         if let lastRun = lastScheduledRunAt, lastRun >= slot {
-            return false
+            return nil
         }
-        return true
+        let elapsed = now.timeIntervalSince(slot)
+        // Fire within a 5-minute grace window of the scheduled slot so waking/polling doesn't miss it.
+        if elapsed >= 0 && elapsed < 300 {
+            return .scheduledWindow
+        }
+
+        guard runMissedOnWakeOrLaunch, elapsed >= 300 else {
+            return nil
+        }
+        // Only catch up on slots that occurred after the schedule was armed (or after a previous run).
+        if let armedAt = scheduleEnabledAt, slot < armedAt {
+            return nil
+        }
+        guard lastScheduledRunAt != nil || scheduleEnabledAt != nil else {
+            return nil
+        }
+        return .missedCatchUp(missedSlot: slot)
+    }
+
+    /// Returns true if the current scheduled window (`mostRecentScheduledDate`) is due now
+    /// (either within the 5-minute window or as an opted-in missed catch-up run).
+    public func isDue(now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        dueReason(now: now, calendar: calendar) != nil
     }
 }
 
@@ -290,27 +327,39 @@ public struct OffloadConfig: Codable, Sendable, Equatable {
 public struct RsyncProgress: Sendable, Equatable {
     public var currentFile: String?
     public var filePercent: Double?
+    public var totalPercent: Double?
+    public var checkedItemsCount: Int
+    public var totalItemsCount: Int?
     public var transferredBytesText: String?
     public var transferRate: String?
     public var eta: String?
     public var filesTransferredCount: Int
+    public var deletedItemsCount: Int
     public var recentLines: [String]
 
     public init(
         currentFile: String? = nil,
         filePercent: Double? = nil,
+        totalPercent: Double? = nil,
+        checkedItemsCount: Int = 0,
+        totalItemsCount: Int? = nil,
         transferredBytesText: String? = nil,
         transferRate: String? = nil,
         eta: String? = nil,
         filesTransferredCount: Int = 0,
+        deletedItemsCount: Int = 0,
         recentLines: [String] = []
     ) {
         self.currentFile = currentFile
         self.filePercent = filePercent
+        self.totalPercent = totalPercent
+        self.checkedItemsCount = checkedItemsCount
+        self.totalItemsCount = totalItemsCount
         self.transferredBytesText = transferredBytesText
         self.transferRate = transferRate
         self.eta = eta
         self.filesTransferredCount = filesTransferredCount
+        self.deletedItemsCount = deletedItemsCount
         self.recentLines = recentLines
     }
 }

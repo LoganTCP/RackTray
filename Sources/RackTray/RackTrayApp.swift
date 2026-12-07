@@ -47,6 +47,9 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         let aboutAppItem = NSMenuItem(title: "About RackTray", action: #selector(menuOpenAbout), keyEquivalent: "")
         aboutAppItem.target = self
         appMenu.addItem(aboutAppItem)
+        let appCheckUpdatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
+        appCheckUpdatesItem.target = self
+        appMenu.addItem(appCheckUpdatesItem)
         appMenu.addItem(.separator())
         let prefsItem = NSMenuItem(title: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
         prefsItem.target = self
@@ -86,12 +89,15 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
-        // Help menu ("About RackTray" + Wiki + GitHub)
+        // Help menu ("About RackTray" + Check for Updates + Wiki + GitHub)
         let helpMenuItem = NSMenuItem()
         let helpMenu = NSMenu(title: "Help")
         let helpAboutItem = NSMenuItem(title: "About RackTray", action: #selector(menuOpenAbout), keyEquivalent: "")
         helpAboutItem.target = self
         helpMenu.addItem(helpAboutItem)
+        let helpUpdatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
+        helpUpdatesItem.target = self
+        helpMenu.addItem(helpUpdatesItem)
         helpMenu.addItem(.separator())
         let wikiItem = NSMenuItem(title: "RackTray Wiki", action: #selector(menuOpenWiki), keyEquivalent: "")
         wikiItem.target = self
@@ -288,6 +294,16 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        let updateTitle: String
+        if let release = viewModel.updateState.availableRelease {
+            updateTitle = "Update Available (v\(release.version.description))…"
+        } else {
+            updateTitle = "Check for Updates…"
+        }
+        let checkUpdatesItem = NSMenuItem(title: updateTitle, action: #selector(menuCheckForUpdates), keyEquivalent: "")
+        checkUpdatesItem.target = self
+        menu.addItem(checkUpdatesItem)
+
         menu.addItem(.separator())
 
         let widgetItem = NSMenuItem(
@@ -329,6 +345,11 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
     @objc private func menuOpenAbout() {
         viewModel.openSettings(section: .about)
+    }
+
+    @objc private func menuCheckForUpdates() {
+        viewModel.openSettings(section: .updates)
+        Task { await viewModel.checkForUpdates(userInitiated: true) }
     }
 
     @objc private func menuOpenWiki() {

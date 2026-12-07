@@ -13,13 +13,38 @@ public struct NotificationDeliveryResult: Sendable, Equatable {
     }
 }
 
-/// Ensures macOS displays notification banners & plays sound even when RackTray's popover is active in the foreground.
+/// Ensures macOS displays notification banners & plays sound even when RackTray's popover is active in the foreground,
+/// and routes notification clicks (e.g. Update Available → Settings → Updates) back to the app.
 private final class ForegroundNotificationDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var routeHandler: (@Sendable (String) -> Void)?
+
+    func setRouteHandler(_ handler: (@Sendable (String) -> Void)?) {
+        lock.withLock {
+            routeHandler = handler
+        }
+    }
+
+    private func currentRouteHandler() -> (@Sendable (String) -> Void)? {
+        lock.withLock {
+            routeHandler
+        }
+    }
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let route = response.notification.request.content.userInfo["route"] as? String
+        guard let route, !route.isEmpty else { return }
+        currentRouteHandler()?(route)
     }
 }
 
@@ -38,6 +63,14 @@ public actor NotificationService {
 
     public init() {}
 
+    public func setRouteHandler(_ handler: (@Sendable (String) -> Void)?) {
+        foregroundDelegate.setRouteHandler(handler)
+        if Self.isRunningInsideAppBundle && !hasConfiguredDelegate {
+            UNUserNotificationCenter.current().delegate = foregroundDelegate
+            hasConfiguredDelegate = true
+        }
+    }
+
     public func requestPermissionIfPossible() async {
         guard Self.isRunningInsideAppBundle else { return }
         let center = UNUserNotificationCenter.current()
@@ -54,10 +87,16 @@ public actor NotificationService {
     public func sendNotification(
         title: String,
         subtitle: String = "",
-        body: String
+        body: String,
+        actionRoute: String? = nil
     ) async -> NotificationDeliveryResult {
         if Self.isRunningInsideAppBundle {
-            return await deliverViaUserNotificationCenter(title: title, subtitle: subtitle, body: body)
+            return await deliverViaUserNotificationCenter(
+                title: title,
+                subtitle: subtitle,
+                body: body,
+                actionRoute: actionRoute
+            )
         } else {
             return await deliverViaAppleScriptFallback(title: title, subtitle: subtitle, body: body)
         }
@@ -76,7 +115,8 @@ public actor NotificationService {
     private func deliverViaUserNotificationCenter(
         title: String,
         subtitle: String,
-        body: String
+        body: String,
+        actionRoute: String?
     ) async -> NotificationDeliveryResult {
         let center = UNUserNotificationCenter.current()
         if !hasConfiguredDelegate {
@@ -119,6 +159,9 @@ public actor NotificationService {
         }
         content.body = body
         content.sound = .default
+        if let actionRoute, !actionRoute.isEmpty {
+            content.userInfo = ["route": actionRoute]
+        }
 
         let request = UNNotificationRequest(
             identifier: "com.racktray.hud.\(UUID().uuidString)",

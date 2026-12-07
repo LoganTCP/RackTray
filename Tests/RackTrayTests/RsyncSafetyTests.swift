@@ -39,20 +39,46 @@ struct RsyncSafetyTests {
         }
     }
 
-    @Test("Parses carriage-return delimited openrsync progress output")
+    @Test("Parses carriage-return delimited openrsync and GNU rsync file + total progress output")
     func parsesRsyncProgressStream() {
-        var parser = RsyncProgressParser()
-        _ = parser.ingest("building file list ... done\nAlbum/01 - Track.flac\n")
-        let mid = parser.ingest("        12.40M  45%   42.50MB/s    0:00:02\r")
+        // 1. GNU rsync format: counts remaining files DOWN via `to-chk=R/B`
+        var gnuParser = RsyncProgressParser()
+        let header = gnuParser.ingest("building file list ... done\n10 files to consider\nAlbum/01 - Track.flac\n")
+        #expect(header.totalItemsCount == 10)
+        #expect(header.totalPercent == 0.0)
+
+        let mid = gnuParser.ingest("        12.40M  45%   42.50MB/s    0:00:02\r")
         #expect(mid.currentFile == "Album/01 - Track.flac")
         #expect(mid.filePercent == 45.0)
         #expect(mid.transferRate == "42.50MB/s")
         #expect(mid.eta == "0:00:02")
         #expect(mid.filesTransferredCount == 0)
+        #expect(abs((mid.totalPercent ?? 0) - 4.5) < 0.01)
 
-        let done = parser.ingest("        27.55M 100%   51.10MB/s    0:00:00 (xfr#1, to-chk=0/1)\n")
+        let done = gnuParser.ingest("        27.55M 100%   51.10MB/s    0:00:00 (xfr#1, to-chk=5/10)\n")
         #expect(done.filePercent == 100.0)
         #expect(done.filesTransferredCount == 1)
+        #expect(done.checkedItemsCount == 5)
+        #expect(done.totalItemsCount == 10)
+        #expect(done.totalPercent == 50.0)
+
+        // 2. macOS openrsync format: counts index UP via `to-check=A/B`
+        var openParser = RsyncProgressParser()
+        let openStart = openParser.ingest("Transfer starting: 10 files\nfile_a.bin\n")
+        #expect(openStart.totalItemsCount == 10)
+        #expect(openStart.totalPercent == 0.0)
+
+        let openMid = openParser.ingest("        500000  50%   80.00MB/s   00:00:01\r")
+        #expect(openMid.filePercent == 50.0)
+        #expect(abs((openMid.totalPercent ?? 0) - 5.0) < 0.01)
+
+        let openAfterFirst = openParser.ingest("       1000000 100%  120.00MB/s   00:00:00 (xfer#1, to-check=4/10)\n")
+        #expect(openAfterFirst.checkedItemsCount == 5)
+        #expect(openAfterFirst.totalPercent == 50.0)
+
+        let openFinal = openParser.ingest("file_b.bin\n       1000000 100%  120.00MB/s   00:00:00 (xfer#2, to-check=9/10)\n")
+        #expect(openFinal.checkedItemsCount == 10)
+        #expect(openFinal.totalPercent == 100.0)
     }
 
     @Test("Runs a real local one-way rsync and preserves extra files at destination (no --delete)")
@@ -283,5 +309,94 @@ struct RsyncSafetyTests {
         #expect(secondRun.failedMessage == nil)
         #expect(secondRun.completed == true)
         #expect(secondRun.skipped.isEmpty)
+    }
+
+    @Test("Builds explicit one-time server cleanup sync (--delete --delete-excluded) and removes stale & excluded server copies")
+    func executesExplicitServerCleanupSync() async throws {
+        // 1. Verify buildCleanupSync includes --delete + --delete-excluded + --exclude,
+        //    while still forbidding --remove-source-files and keeping normal build() strictly non-deleting.
+        let sampleConfig = OffloadConfig(
+            sourcePath: "/Users/testuser",
+            targetType: .ssh,
+            destinationTarget: "root@192.168.1.5:/mnt/backups/",
+            excludePatterns: ["/Library/Caches/"]
+        )
+        let cleanupInv = try RsyncCommandBuilder.buildCleanupSync(
+            config: sampleConfig,
+            extraArguments: ["--remove-source-files", "--remove-sent-files"],
+            validateFilesystem: false
+        )
+        #expect(cleanupInv.arguments.contains("--delete"))
+        #expect(cleanupInv.arguments.contains("--delete-excluded"))
+        #expect(cleanupInv.arguments.contains("--exclude=/Library/Caches/"))
+        #expect(!cleanupInv.arguments.contains("--remove-source-files"))
+        #expect(!cleanupInv.arguments.contains("--remove-sent-files"))
+
+        let normalInv = try RsyncCommandBuilder.build(config: sampleConfig, validateFilesystem: false)
+        #expect(!normalInv.arguments.contains("--delete"))
+        #expect(!normalInv.arguments.contains("--delete-excluded"))
+
+        // 2. Verify RsyncProgressParser counts deleted lines
+        var parser = RsyncProgressParser()
+        let parsed = parser.ingest("deleting old.txt\ndeleting Library/Caches/tmp.dat\nkeep.txt\n")
+        #expect(parsed.deletedItemsCount == 2)
+        #expect(parsed.currentFile == "keep.txt")
+
+        // 3. Real local rsync cleanup pass with chmod 000 excluded dir + stale server files
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("racktray-cleanup-\(UUID().uuidString)")
+        let sourceDir = tempRoot.appendingPathComponent("src")
+        let protectedSrc = sourceDir.appendingPathComponent("Library/Protected")
+        let destDir = tempRoot.appendingPathComponent("dst")
+        let staleExcludedDest = destDir.appendingPathComponent("Library/Protected")
+
+        try fm.createDirectory(at: protectedSrc, withIntermediateDirectories: true)
+        try fm.createDirectory(at: staleExcludedDest, withIntermediateDirectories: true)
+        try "active".write(to: sourceDir.appendingPathComponent("live.txt"), atomically: true, encoding: .utf8)
+        try "secret".write(to: protectedSrc.appendingPathComponent("private.db"), atomically: true, encoding: .utf8)
+        try "removed from mac".write(to: destDir.appendingPathComponent("removed-on-mac.txt"), atomically: true, encoding: .utf8)
+        try "stale server copy".write(to: staleExcludedDest.appendingPathComponent("old-private.db"), atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: protectedSrc.path)
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: protectedSrc.path)
+            try? fm.removeItem(at: tempRoot)
+        }
+
+        let localConfig = OffloadConfig(
+            sourcePath: sourceDir.path,
+            targetType: .smb,
+            destinationTarget: destDir.path + "/",
+            excludePatterns: ["/Library/Protected/"]
+        )
+
+        final class CleanupOutcomeBox: @unchecked Sendable {
+            var completed = false
+            var summary = ""
+            var failedMessage: String?
+            var maxDeletedCount = 0
+        }
+        let outcome = CleanupOutcomeBox()
+        let service = RsyncOffloadService()
+
+        await service.runOffload(config: localConfig, mode: .serverCleanup) { event in
+            switch event {
+            case .progress(let progress):
+                outcome.maxDeletedCount = max(outcome.maxDeletedCount, progress.deletedItemsCount)
+            case .completed(let summary, _, _):
+                outcome.completed = true
+                outcome.summary = summary
+            case .failed(let msg, _, _):
+                outcome.failedMessage = msg
+            default:
+                break
+            }
+        }
+
+        #expect(outcome.failedMessage == nil)
+        #expect(outcome.completed == true)
+        #expect(outcome.maxDeletedCount >= 2)
+        #expect(fm.fileExists(atPath: destDir.appendingPathComponent("live.txt").path))
+        #expect(!fm.fileExists(atPath: destDir.appendingPathComponent("removed-on-mac.txt").path))
+        #expect(!fm.fileExists(atPath: staleExcludedDest.path))
     }
 }

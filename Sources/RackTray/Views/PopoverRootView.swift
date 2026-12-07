@@ -107,6 +107,25 @@ public struct PopoverRootView: View {
 
             Spacer()
 
+            if let release = viewModel.updateState.availableRelease {
+                Button {
+                    viewModel.openSettings(section: .updates)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("v\(release.version.description)")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    }
+                    .foregroundStyle(palette.primary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(palette.primary.opacity(0.15), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("RackTray v\(release.version.description) is available — open Updates")
+            }
+
             Button {
                 Task { await viewModel.refreshAll() }
             } label: {

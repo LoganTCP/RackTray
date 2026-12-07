@@ -54,6 +54,37 @@ public enum RsyncCommandBuilder {
         extraArguments: [String] = [],
         validateFilesystem: Bool = true
     ) throws -> RsyncInvocation {
+        try buildInvocation(
+            config: config,
+            allowServerCleanup: false,
+            extraArguments: extraArguments,
+            validateFilesystem: validateFilesystem
+        )
+    }
+
+    /// Builds an explicit one-time server cleanup command (`rsync --delete --delete-excluded`)
+    /// while preserving all `--exclude` patterns on the Mac side so protected folders never abort
+    /// and stale server copies of removed or excluded items are cleaned up.
+    /// Never allows `--remove-source-files` or `--remove-sent-files`.
+    public static func buildCleanupSync(
+        config: OffloadConfig,
+        extraArguments: [String] = [],
+        validateFilesystem: Bool = true
+    ) throws -> RsyncInvocation {
+        try buildInvocation(
+            config: config,
+            allowServerCleanup: true,
+            extraArguments: extraArguments,
+            validateFilesystem: validateFilesystem
+        )
+    }
+
+    private static func buildInvocation(
+        config: OffloadConfig,
+        allowServerCleanup: Bool,
+        extraArguments: [String],
+        validateFilesystem: Bool
+    ) throws -> RsyncInvocation {
         let rawSource = config.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawDest = config.destinationTarget.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -92,8 +123,13 @@ public enum RsyncCommandBuilder {
         }
 
         // Core safe one-way flags: archive, verbose, human-readable, live progress,
-        // and skip special files/sockets/device nodes that often abort backups of `~`. Never --delete.
+        // and skip special files/sockets/device nodes that often abort backups of `~`.
+        // Deletion flags are ONLY added via the explicit `buildCleanupSync(...)` entry point.
         var args: [String] = ["-avh", "--progress", "--no-specials", "--no-devices"]
+        if allowServerCleanup {
+            args.append("--delete")
+            args.append("--delete-excluded")
+        }
 
         // User-configured exclude patterns (skip unreadable/unwanted files & folders)
         var seenExcludes = Set<String>()

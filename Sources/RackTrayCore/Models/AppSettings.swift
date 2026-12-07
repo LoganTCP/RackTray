@@ -85,6 +85,11 @@ public struct AppSettings: Codable, Sendable, Equatable {
     // One-Way Folder Backup (rsync)
     public var offload: OffloadConfig
     public var notifyOnOffloadCompletion: Bool
+    public var notifyOnMissedBackupCatchUp: Bool
+
+    // Automatic App Updates (v1.5.0)
+    public var checkForUpdatesOnStart: Bool
+    public var automaticallyInstallUpdates: Bool
 
     // General & Popover Layout
     public var pollIntervalSeconds: Double
@@ -125,6 +130,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
         handBrake: HandBrakeConfig = HandBrakeConfig(),
         offload: OffloadConfig = OffloadConfig(),
         notifyOnOffloadCompletion: Bool = true,
+        notifyOnMissedBackupCatchUp: Bool = true,
+        checkForUpdatesOnStart: Bool = true,
+        automaticallyInstallUpdates: Bool = false,
         pollIntervalSeconds: Double = 10.0,
         demoModeEnabled: Bool = false,
         popoverWidth: Double = 412.0,
@@ -157,6 +165,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.handBrake = handBrake
         self.offload = offload
         self.notifyOnOffloadCompletion = notifyOnOffloadCompletion
+        self.notifyOnMissedBackupCatchUp = notifyOnMissedBackupCatchUp
+        self.checkForUpdatesOnStart = checkForUpdatesOnStart
+        self.automaticallyInstallUpdates = automaticallyInstallUpdates
         self.pollIntervalSeconds = pollIntervalSeconds
         self.demoModeEnabled = demoModeEnabled
         self.popoverWidth = popoverWidth
@@ -199,6 +210,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.handBrake = (try? c.decodeIfPresent(HandBrakeConfig.self, forKey: .handBrake)) ?? HandBrakeConfig()
         self.offload = (try? c.decodeIfPresent(OffloadConfig.self, forKey: .offload)) ?? OffloadConfig()
         self.notifyOnOffloadCompletion = (try? c.decodeIfPresent(Bool.self, forKey: .notifyOnOffloadCompletion)) ?? true
+        self.notifyOnMissedBackupCatchUp = (try? c.decodeIfPresent(Bool.self, forKey: .notifyOnMissedBackupCatchUp)) ?? true
+        self.checkForUpdatesOnStart = (try? c.decodeIfPresent(Bool.self, forKey: .checkForUpdatesOnStart)) ?? true
+        self.automaticallyInstallUpdates = (try? c.decodeIfPresent(Bool.self, forKey: .automaticallyInstallUpdates)) ?? false
         self.pollIntervalSeconds = (try? c.decodeIfPresent(Double.self, forKey: .pollIntervalSeconds)) ?? 10.0
         self.demoModeEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .demoModeEnabled)) ?? false
         self.popoverWidth = (try? c.decodeIfPresent(Double.self, forKey: .popoverWidth)) ?? 412.0

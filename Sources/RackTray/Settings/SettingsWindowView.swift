@@ -157,6 +157,11 @@ public struct SettingsWindowView: View {
                                     .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                                     .foregroundStyle(isSelected ? .primary : .secondary)
                                 Spacer()
+                                if section == .updates && viewModel.hasAvailableUpdate {
+                                    Circle()
+                                        .fill(palette.primary)
+                                        .frame(width: 7, height: 7)
+                                }
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
@@ -276,6 +281,8 @@ public struct SettingsWindowView: View {
             notificationsSettingsCard
         case .general:
             generalSettingsCard
+        case .updates:
+            updatesSettingsCard
         case .about:
             aboutCard
         }
@@ -1358,6 +1365,9 @@ public struct SettingsWindowView: View {
                             .pickerStyle(.segmented)
                             .controlSize(.small)
                             .frame(width: 240)
+                            .onChange(of: viewModel.settings.offload.schedule.frequency) { _, _ in
+                                viewModel.markBackupScheduleModified()
+                            }
                         }
 
                         if viewModel.settings.offload.schedule.isEnabled {
@@ -1370,6 +1380,9 @@ public struct SettingsWindowView: View {
                                     }
                                     .controlSize(.small)
                                     .frame(width: 145)
+                                    .onChange(of: viewModel.settings.offload.schedule.weekday) { _, _ in
+                                        viewModel.markBackupScheduleModified()
+                                    }
                                 }
 
                                 if viewModel.settings.offload.schedule.frequency != .hourly {
@@ -1382,6 +1395,9 @@ public struct SettingsWindowView: View {
                                     }
                                     .controlSize(.small)
                                     .frame(width: 110)
+                                    .onChange(of: viewModel.settings.offload.schedule.hour) { _, _ in
+                                        viewModel.markBackupScheduleModified()
+                                    }
                                 }
 
                                 Picker("Minute", selection: $viewModel.settings.offload.schedule.minute) {
@@ -1391,9 +1407,35 @@ public struct SettingsWindowView: View {
                                 }
                                 .controlSize(.small)
                                 .frame(width: 96)
+                                .onChange(of: viewModel.settings.offload.schedule.minute) { _, _ in
+                                    viewModel.markBackupScheduleModified()
+                                }
 
                                 Spacer()
                             }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Toggle(
+                                    "Run missed backup on wake / next launch",
+                                    isOn: Binding(
+                                        get: { viewModel.settings.offload.schedule.runMissedOnWakeOrLaunch },
+                                        set: { enabled in
+                                            viewModel.settings.offload.schedule.runMissedOnWakeOrLaunch = enabled
+                                            if enabled {
+                                                viewModel.markBackupScheduleModified()
+                                            }
+                                        }
+                                    )
+                                )
+                                .font(.system(size: 11))
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
+
+                                Text("If your Mac was asleep or RackTray was closed during a scheduled backup, catch up automatically once awake.")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.top, 2)
                         }
                     }
                     .padding(9)
@@ -1570,6 +1612,11 @@ public struct SettingsWindowView: View {
                     .controlSize(.mini)
 
                 Toggle("Notify when folder backup completes", isOn: $viewModel.settings.notifyOnOffloadCompletion)
+                    .font(.system(size: 11.5))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+
+                Toggle("Notify when catching up on a missed scheduled backup", isOn: $viewModel.settings.notifyOnMissedBackupCatchUp)
                     .font(.system(size: 11.5))
                     .toggleStyle(.switch)
                     .controlSize(.mini)
@@ -1768,11 +1815,324 @@ public struct SettingsWindowView: View {
         }
     }
 
-    // MARK: - 8. About RackTray
+    // MARK: - 8. Automatic App Updates
+
+    private var updatesSettingsCard: some View {
+        let palette = viewModel.themePalette
+        return SettingsCard {
+            VStack(alignment: .leading, spacing: 11) {
+                SectionHeaderRow(title: "Updates", systemImage: "arrow.down.circle.fill", tint: palette.primary)
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 7) {
+                            Text("Installed Version")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("v\(viewModel.currentAppVersionString)")
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(.primary.opacity(0.08), in: Capsule())
+                        }
+                        updateStatusSubtitle
+                    }
+
+                    Spacer()
+
+                    Button {
+                        Task { await viewModel.checkForUpdates(userInitiated: true) }
+                    } label: {
+                        if case .checking = viewModel.updateState {
+                            HStack(spacing: 5) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.75)
+                                Text("Checking…")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                        } else {
+                            Label("Check for Updates", systemImage: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(viewModel.updateState.isBusy)
+                }
+
+                updateStateDetailPanel
+
+                Divider().opacity(0.4)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(
+                        "Check for updates on start",
+                        isOn: Binding(
+                            get: { viewModel.settings.checkForUpdatesOnStart },
+                            set: { enabled in
+                                viewModel.settings.checkForUpdatesOnStart = enabled
+                                viewModel.saveUpdatePreferences()
+                            }
+                        )
+                    )
+                    .font(.system(size: 11.5))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle(
+                            "Automatically download and install updates",
+                            isOn: Binding(
+                                get: { viewModel.settings.automaticallyInstallUpdates },
+                                set: { enabled in
+                                    viewModel.settings.automaticallyInstallUpdates = enabled
+                                    viewModel.saveUpdatePreferences()
+                                }
+                            )
+                        )
+                        .font(.system(size: 11.5))
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+
+                        Text("Downloads the official GitHub release DMG, verifies its SHA-256 checksum, replaces RackTray.app, and relaunches automatically.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusSubtitle: some View {
+        switch viewModel.updateState {
+        case .idle:
+            if let checkedAt = viewModel.lastUpdateCheckAt {
+                HStack(spacing: 4) {
+                    Text("Last checked")
+                    Text(checkedAt, style: .time)
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            } else {
+                Text("Checks official RackTray releases on GitHub.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+        case .checking:
+            Text("Contacting GitHub Releases…")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        case .upToDate(let checkedAt):
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.green)
+                Text("You're up to date · Checked")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text(checkedAt, style: .time)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+        case .updateAvailable(let release):
+            HStack(spacing: 4) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10))
+                    .foregroundStyle(viewModel.themePalette.primary)
+                Text("Update available: v\(release.version.description)")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(viewModel.themePalette.primary)
+            }
+        case .downloading(_, _, let status):
+            Text(status)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        case .installing(_, let status):
+            Text(status)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        case .failed:
+            Text("Update check or installation encountered an error.")
+                .font(.system(size: 10))
+                .foregroundStyle(.red)
+        }
+    }
+
+    @ViewBuilder
+    private var updateStateDetailPanel: some View {
+        let palette = viewModel.themePalette
+        switch viewModel.updateState {
+        case .idle, .checking, .upToDate:
+            EmptyView()
+
+        case .updateAvailable(let release):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(release.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                            Text("v\(viewModel.currentAppVersionString) → v\(release.version.description)")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(palette.primary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(palette.primary.opacity(0.14), in: Capsule())
+                        }
+                        if let published = release.publishedAt {
+                            HStack(spacing: 4) {
+                                Text("Released")
+                                Text(published, style: .date)
+                            }
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Spacer()
+
+                    Button {
+                        viewModel.installUpdate(release)
+                    } label: {
+                        Label("Install", systemImage: "arrow.down.to.line")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.primary)
+                    .controlSize(.small)
+                    .disabled(!viewModel.isRunningFromAppBundle)
+                }
+
+                if !release.releaseNotes.isEmpty {
+                    ScrollView {
+                        Text(release.releaseNotes)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 110)
+                    .padding(8)
+                    .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+
+                HStack(spacing: 8) {
+                    if !viewModel.isRunningFromAppBundle {
+                        Text("Run from RackTray.app to install directly.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.orange)
+                    } else if release.sha256DownloadURL != nil {
+                        Label("SHA-256 verified", systemImage: "checkmark.shield")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button("View Release Notes") {
+                        viewModel.openURLInBrowser(release.htmlURL)
+                    }
+                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.primary)
+                }
+            }
+            .padding(10)
+            .background(palette.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(palette.primary.opacity(0.25), lineWidth: 0.75)
+            )
+
+        case .downloading(let release, let progress, let status):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Updating to v\(release.version.description)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    if let progress {
+                        Text("\(Int((progress * 100).rounded()))%")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.primary)
+                    }
+                }
+                if let progress {
+                    ProgressView(value: progress)
+                        .progressViewStyle(.linear)
+                        .tint(palette.primary)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(palette.primary)
+                }
+                Text(status)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(10)
+            .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+        case .installing(let release, let status):
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Installing RackTray v\(release.version.description)…")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(status)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(10)
+            .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+        case .failed(let message, let release):
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                    Text(message)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                }
+
+                if let release {
+                    HStack(spacing: 8) {
+                        Button("Retry Install") {
+                            viewModel.installUpdate(release)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!viewModel.isRunningFromAppBundle)
+
+                        Button("Download Manually") {
+                            viewModel.openURLInBrowser(release.htmlURL)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Spacer()
+                    }
+                }
+            }
+            .padding(9)
+            .background(.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+
+    // MARK: - 9. About RackTray
 
     private var aboutCard: some View {
         let palette = viewModel.themePalette
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
+        let version = viewModel.currentAppVersionString
         return SettingsCard {
             VStack(alignment: .leading, spacing: 12) {
                 SectionHeaderRow(title: "About RackTray", systemImage: "info.circle.fill", tint: palette.primary)

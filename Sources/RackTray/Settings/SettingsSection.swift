@@ -8,6 +8,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Sendable, Hasha
     case backup
     case notifications
     case general
+    case updates
     case about
 
     public var id: String { rawValue }
@@ -21,6 +22,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Sendable, Hasha
         case .backup: return "Folder Backup"
         case .notifications: return "Notifications"
         case .general: return "General"
+        case .updates: return "Updates"
         case .about: return "About"
         }
     }
@@ -34,6 +36,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Sendable, Hasha
         case .backup: return "arrow.up.forward.app.fill"
         case .notifications: return "bell.badge.fill"
         case .general: return "slider.horizontal.3"
+        case .updates: return "arrow.down.circle.fill"
         case .about: return "info.circle.fill"
         }
     }
@@ -49,11 +52,13 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Sendable, Hasha
         case .media:
             return "arm disc ripper handbrake server docker ssh container http endpoint log file web gui port 5800 8080 path api key show hide visibility module"
         case .backup:
-            return "folder backup rsync one way no delete source destination ssh smb mounted share finder mount schedule automatic hourly daily weekly exclude skip ignore patterns permissions library show hide visibility module"
+            return "folder backup rsync one way no delete cleanup server excluded skip ignore patterns permissions library source destination ssh smb mounted share finder mount schedule automatic hourly daily weekly missed wake launch catch up show hide visibility module"
         case .notifications:
-            return "notifications alerts test notification rip encode backup completion sound banner"
+            return "notifications alerts test notification rip encode backup completion missed catch up wake scheduled update sound banner"
         case .general:
             return "general start login poll interval demo mode desktop widget float lock size config json reveal auto fit setup wizard"
+        case .updates:
+            return "updates automatic check download install version release github upgrade new"
         case .about:
             return "about racktray version license mit github wiki credits acknowledgements"
         }

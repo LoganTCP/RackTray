@@ -63,7 +63,14 @@ public final class HUDViewModel {
     public var isRefreshingHandBrake: Bool = false
 
     public var offloadState: OffloadRunState = .idle
+    public var activeOffloadMode: OffloadTransferMode = .oneWayBackup
     public var backupQuickActionError: String?
+
+    // MARK: - App Updates State
+
+    public var updateState: AppUpdateState = .idle
+    public var lastUpdateCheckAt: Date?
+    private var lastNotifiedUpdateVersion: AppVersion?
 
     // MARK: - Additional Shortcuts Favicon Cache
 
@@ -117,10 +124,13 @@ public final class HUDViewModel {
     private let notificationService = NotificationService()
     private let loginItemService = LoginItemService()
     private let faviconService = FaviconService()
+    private let updateService = AppUpdateService()
 
     private var pollingTask: Task<Void, Never>?
     private var offloadTask: Task<Void, Never>?
     private var backupScheduleTask: Task<Void, Never>?
+    private var updateTask: Task<Void, Never>?
+    private var wakeObserver: NSObjectProtocol?
 
     public init(settingsStore: SettingsStore = SettingsStore()) {
         self.settingsStore = settingsStore
@@ -499,7 +509,7 @@ public final class HUDViewModel {
     }
 
     public var menuBarBadgeText: String? {
-        if settings.showBackupModule, case .running(let progress) = offloadState, let pct = progress.filePercent {
+        if settings.showBackupModule, case .running(let progress) = offloadState, let pct = progress.totalPercent {
             return "\(Int(pct.rounded()))%"
         }
         if settings.showRipperModule, let rip = ripperSnapshot?.primaryJob, rip.stage.isActive, let pct = rip.progressPercent {
@@ -513,19 +523,84 @@ public final class HUDViewModel {
 
     // MARK: - Lifecycle & Polling
 
+    public var currentAppVersionString: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
+    }
+
+    public var currentAppVersion: AppVersion {
+        AppVersion(parsing: currentAppVersionString) ?? AppVersion(major: 1, minor: 5, patch: 0)
+    }
+
+    public var isRunningFromAppBundle: Bool {
+        NotificationService.isRunningInsideAppBundle
+    }
+
+    public var hasAvailableUpdate: Bool {
+        updateState.availableRelease != nil
+    }
+
     public func startMonitoring() {
-        Task {
-            await notificationService.requestPermissionIfPossible()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.notificationService.setRouteHandler { [weak self] route in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if route == "updates" {
+                        self.openSettings(section: .updates)
+                    }
+                }
+            }
+            await self.notificationService.requestPermissionIfPossible()
         }
+
+        // Ensure an already-enabled schedule has an armed baseline timestamp
+        if settings.offload.schedule.isEnabled &&
+            settings.offload.schedule.scheduleEnabledAt == nil &&
+            settings.offload.schedule.lastScheduledRunAt == nil {
+            settings.offload.schedule.scheduleEnabledAt = Date()
+            try? settingsStore.saveSettings(settings)
+        }
+
         preloadShortcutFavicons()
         restartPollingLoop()
         startBackupSchedulerLoop()
+        registerWakeObserver()
+
+        if settings.checkForUpdatesOnStart {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                guard let self else { return }
+                await self.checkForUpdates(userInitiated: false)
+            }
+        }
+    }
+
+    private func registerWakeObserver() {
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                // Allow network / Tailscale / SMB shares a few seconds to reconnect after macOS wakes
+                try? await Task.sleep(for: .seconds(5))
+                self?.checkScheduledBackupIfDue()
+            }
+        }
     }
 
     private func startBackupSchedulerLoop() {
         backupScheduleTask?.cancel()
         backupScheduleTask = Task { [weak self] in
             guard let self else { return }
+            // Check shortly after launch so missed scheduled backups catch up promptly
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled {
+                self.checkScheduledBackupIfDue()
+            }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
                 if Task.isCancelled { break }
@@ -542,10 +617,115 @@ public final class HUDViewModel {
             return
         }
         let now = Date()
-        guard settings.offload.schedule.isDue(now: now) else { return }
+        guard let reason = settings.offload.schedule.dueReason(now: now) else { return }
         settings.offload.schedule.lastScheduledRunAt = now
         try? settingsStore.saveSettings(settings)
-        startOffload()
+
+        if case .missedCatchUp(let missedSlot) = reason, settings.notifyOnMissedBackupCatchUp {
+            let slotText = Self.formatMissedSlotDate(missedSlot)
+            Task {
+                _ = await self.notificationService.sendNotification(
+                    title: "RackTray — Catching Up on Missed Backup",
+                    subtitle: "Scheduled Folder Backup",
+                    body: "Your scheduled backup from \(slotText) was missed. Starting transfer now."
+                )
+            }
+        }
+
+        startOffload(mode: .oneWayBackup)
+    }
+
+    private static func formatMissedSlotDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        formatter.doesRelativeDateFormatting = true
+        return formatter.string(from: date)
+    }
+
+    public func markBackupScheduleModified() {
+        if settings.offload.schedule.isEnabled {
+            settings.offload.schedule.scheduleEnabledAt = Date()
+        } else {
+            settings.offload.schedule.scheduleEnabledAt = nil
+        }
+    }
+
+    // MARK: - Automatic App Updates
+
+    public func saveUpdatePreferences() {
+        try? settingsStore.saveSettings(settings)
+    }
+
+    public func checkForUpdates(userInitiated: Bool = true) async {
+        guard !updateState.isBusy else { return }
+
+        updateState = .checking
+        let installedVersion = currentAppVersion
+
+        do {
+            if let release = try await updateService.checkForUpdate(currentVersion: installedVersion) {
+                lastUpdateCheckAt = Date()
+                updateState = .updateAvailable(release)
+
+                if settings.automaticallyInstallUpdates && isRunningFromAppBundle {
+                    installUpdate(release)
+                } else if !userInitiated && lastNotifiedUpdateVersion != release.version {
+                    lastNotifiedUpdateVersion = release.version
+                    _ = await notificationService.sendNotification(
+                        title: "RackTray Update Available",
+                        subtitle: "v\(installedVersion.description) → v\(release.version.description)",
+                        body: "Click to open Updates in Settings and install \(release.title).",
+                        actionRoute: "updates"
+                    )
+                }
+            } else {
+                let checked = Date()
+                lastUpdateCheckAt = checked
+                updateState = .upToDate(checkedAt: checked)
+            }
+        } catch {
+            if userInitiated {
+                updateState = .failed(message: error.localizedDescription, release: nil)
+            } else {
+                // Keep silent background startup checks unobtrusive when offline
+                updateState = .idle
+            }
+        }
+    }
+
+    public func installUpdate(_ release: AppUpdateRelease) {
+        guard !updateState.isBusy else { return }
+
+        let targetBundleURL = Bundle.main.bundleURL
+        updateState = .downloading(release: release, progress: 0.0, status: "Starting download…")
+
+        updateTask?.cancel()
+        updateTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.updateService.downloadAndInstall(
+                    release: release,
+                    targetAppBundleURL: targetBundleURL
+                ) { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        switch event {
+                        case .downloading(let progress, let status):
+                            self.updateState = .downloading(release: release, progress: progress, status: status)
+                        case .installing(let status):
+                            self.updateState = .installing(release: release, status: status)
+                        }
+                    }
+                }
+
+                // Allow UI to display relaunching state briefly before exiting so the updater script swaps bundles
+                try? await Task.sleep(for: .milliseconds(350))
+                NSApplication.shared.terminate(nil)
+            } catch {
+                self.updateState = .failed(message: error.localizedDescription, release: release)
+            }
+        }
     }
 
     public func restartPollingLoop() {
@@ -799,17 +979,18 @@ public final class HUDViewModel {
         }
     }
 
-    public func startOffload() {
+    public func startOffload(mode: OffloadTransferMode = .oneWayBackup) {
         guard !offloadState.isRunning else { return }
 
         let config = settings.offload
         let notify = settings.notifyOnOffloadCompletion
+        activeOffloadMode = mode
         offloadState = .running(RsyncProgress())
 
         offloadTask?.cancel()
         offloadTask = Task { [weak self] in
             guard let self else { return }
-            await self.offloadService.runOffload(config: config) { [weak self] event in
+            await self.offloadService.runOffload(config: config, mode: mode) { [weak self] event in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     switch event {
@@ -823,12 +1004,22 @@ public final class HUDViewModel {
                             skippedItems: skippedItems
                         )
                         if notify {
+                            let isCleanup = (mode == .serverCleanup)
+                            let title: String
+                            if isCleanup {
+                                title = skippedItems.isEmpty
+                                    ? "RackTray — Server Cleanup Complete"
+                                    : "RackTray — Server Cleanup Complete (\(skippedItems.count) skipped)"
+                            } else {
+                                title = skippedItems.isEmpty
+                                    ? "RackTray — Backup Complete"
+                                    : "RackTray — Backup Complete (\(skippedItems.count) skipped)"
+                            }
+                            let subtitle = isCleanup ? "One-Time Server Cleanup" : "One-Way Folder Backup"
                             Task {
                                 _ = await self.notificationService.sendNotification(
-                                    title: skippedItems.isEmpty
-                                        ? "RackTray — Backup Complete"
-                                        : "RackTray — Backup Complete (\(skippedItems.count) skipped)",
-                                    subtitle: "One-Way Folder Backup",
+                                    title: title,
+                                    subtitle: subtitle,
                                     body: summary
                                 )
                             }
@@ -846,6 +1037,10 @@ public final class HUDViewModel {
                 }
             }
         }
+    }
+
+    public func startServerCleanupSync() {
+        startOffload(mode: .serverCleanup)
     }
 
     public func cancelOffload() {
