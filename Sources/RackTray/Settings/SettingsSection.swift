@@ -49,7 +49,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Sendable, Hasha
         case .media:
             return "arm disc ripper handbrake server docker ssh container http endpoint log file web gui port 5800 8080 path api key show hide visibility module"
         case .backup:
-            return "folder backup rsync one way no delete source destination ssh smb mounted share finder mount schedule automatic hourly daily weekly show hide visibility module"
+            return "folder backup rsync one way no delete source destination ssh smb mounted share finder mount schedule automatic hourly daily weekly exclude skip ignore patterns permissions library show hide visibility module"
         case .notifications:
             return "notifications alerts test notification rip encode backup completion sound banner"
         case .general:

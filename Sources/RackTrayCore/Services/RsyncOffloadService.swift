@@ -2,9 +2,148 @@ import Foundation
 
 public enum RsyncRunEvent: Sendable {
     case progress(RsyncProgress)
-    case completed(summary: String, filesCount: Int)
+    case completed(summary: String, filesCount: Int, skippedItems: [RsyncSkippedItem])
     case cancelled
-    case failed(String)
+    case failed(message: String, troubleItems: [RsyncSkippedItem], errorLog: [String])
+}
+
+/// Parses macOS `openrsync` and GNU `rsync` stderr diagnostics to extract unreadable/skipped
+/// file paths and surface the most actionable failure message.
+public enum RsyncErrorParser {
+    // macOS openrsync:
+    //   rsync(46286): warning: /Users/me/Library/CallHistoryTransactions: unreadable directory: Operation not permitted
+    //   rsync(46703): error: /Users/me/foo/bar.txt: open (2) in /cwd: Permission denied
+    private static let openRsyncPathRegex = try? NSRegularExpression(
+        pattern: #"^rsync(?:\(\d+\))?:\s*(?:warning|error):\s*(.+?):\s*(.+)$"#,
+        options: [.caseInsensitive]
+    )
+
+    // GNU rsync:
+    //   rsync: [sender] opendir "/Users/me/Library/Safari" failed: Operation not permitted (1)
+    //   rsync: send_files failed to open "/Users/me/file": Permission denied (13)
+    //   file has vanished: "/Users/me/Library/Caches/tmp"
+    private static let quotedPathRegex = try? NSRegularExpression(
+        pattern: #""([^"]+)"(?:\s*failed)?(?::\s*(.+))?$"#,
+        options: [.caseInsensitive]
+    )
+
+    public static func extractTroubleItems(
+        fromStderrLines lines: [String],
+        sourcePath: String
+    ) -> [RsyncSkippedItem] {
+        var items: [RsyncSkippedItem] = []
+        var seenPatterns = Set<String>()
+
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let lower = line.lowercased()
+
+            // Skip generic wrapper/summary stderr lines that don't identify a specific path
+            if lower.contains("exited with status") ||
+               lower.contains("some files/attrs were not transferred") ||
+               lower.contains("some files vanished before they could be transferred") ||
+               lower.hasPrefix("rsync error:") ||
+               lower.hasPrefix("ssh:") {
+                continue
+            }
+
+            var extractedPath: String?
+            var extractedReason: String?
+
+            // 1. GNU rsync quoted paths ("/path/to/file")
+            if let regex = quotedPathRegex,
+               let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let pathRange = Range(match.range(at: 1), in: line) {
+                extractedPath = String(line[pathRange])
+                if match.range(at: 2).location != NSNotFound,
+                   let reasonRange = Range(match.range(at: 2), in: line) {
+                    extractedReason = String(line[reasonRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                } else if lower.contains("vanished") {
+                    extractedReason = "File vanished during transfer"
+                }
+            }
+
+            // 2. macOS openrsync `rsync(PID): warning/error: <path>: <detail>`
+            if extractedPath == nil,
+               let regex = openRsyncPathRegex,
+               let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let pathRange = Range(match.range(at: 1), in: line),
+               let detailRange = Range(match.range(at: 2), in: line) {
+                let candidate = String(line[pathRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let detail = String(line[detailRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+                // Guard against non-path tokens like `child 1234` or `client`
+                if candidate.hasPrefix("/") || candidate.hasPrefix("~") || candidate.contains("/") {
+                    extractedPath = candidate
+                    // Prefer the trailing human reason (e.g. "Operation not permitted")
+                    if let lastColon = detail.lastIndex(of: ":") {
+                        let tail = String(detail[detail.index(after: lastColon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        extractedReason = tail.isEmpty ? detail : tail
+                    } else {
+                        extractedReason = detail
+                    }
+                }
+            }
+
+            guard let rawPath = extractedPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawPath.isEmpty else {
+                continue
+            }
+
+            let pattern = RsyncCommandBuilder.relativeExcludePattern(forPath: rawPath, sourcePath: sourcePath)
+            guard !pattern.isEmpty, seenPatterns.insert(pattern).inserted else { continue }
+
+            items.append(RsyncSkippedItem(
+                pattern: pattern,
+                rawPath: rawPath,
+                reason: extractedReason ?? "Unreadable or skipped"
+            ))
+        }
+
+        return items
+    }
+
+    public static func bestFailureMessage(
+        fromStderrLines lines: [String],
+        stdoutFallback: String?,
+        exitStatus: Int32
+    ) -> String {
+        let cleaned = lines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        // Filter out generic child exit wrappers when more specific lines exist
+        let specific = cleaned.filter { line in
+            let lower = line.lowercased()
+            return !lower.contains("exited with status")
+        }
+        let pool = specific.isEmpty ? cleaned : specific
+
+        // Prefer an explicit fatal/error/SSH line over an earlier non-fatal warning line
+        if let fatalLine = pool.last(where: { line in
+            let lower = line.lowercased()
+            return lower.contains(": error:") ||
+                   lower.hasPrefix("rsync error:") ||
+                   lower.hasPrefix("ssh:") ||
+                   lower.contains("connection refused") ||
+                   lower.contains("connection closed") ||
+                   lower.contains("permission denied (publickey") ||
+                   lower.contains("no route to host") ||
+                   lower.contains("broken pipe")
+        }) {
+            return fatalLine
+        }
+
+        if let first = pool.first {
+            if pool.count > 1 {
+                return "\(first) (+\(pool.count - 1) more)"
+            }
+            return first
+        }
+
+        return stdoutFallback ?? "rsync exited with status \(exitStatus)"
+    }
 }
 
 /// Manages a single active one-way `rsync -avh --progress` child process with live streaming and cancellation.
@@ -29,7 +168,7 @@ public actor RsyncOffloadService {
         onEvent: @escaping @Sendable (RsyncRunEvent) -> Void
     ) async {
         guard activeProcess?.isRunning != true else {
-            onEvent(.failed("An offload transfer is already running."))
+            onEvent(.failed(message: "An offload transfer is already running.", troubleItems: [], errorLog: []))
             return
         }
 
@@ -37,7 +176,7 @@ public actor RsyncOffloadService {
         do {
             invocation = try RsyncCommandBuilder.build(config: config, validateFilesystem: true)
         } catch {
-            onEvent(.failed(error.localizedDescription))
+            onEvent(.failed(message: error.localizedDescription, troubleItems: [], errorLog: []))
             return
         }
 
@@ -73,6 +212,13 @@ public actor RsyncOffloadService {
             guard !data.isEmpty else { return }
             let chunk = String(decoding: data, as: UTF8.self)
             stderrBox.append(chunk)
+            for line in chunk.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    let updated = parserBox.ingestStderrLine(trimmed)
+                    onEvent(.progress(updated))
+                }
+            }
         }
 
         activeProcess = process
@@ -88,7 +234,15 @@ public actor RsyncOffloadService {
                     onEvent(.progress(updated))
                 }
                 if let remainingErr = try? stderrPipe.fileHandleForReading.readToEnd(), !remainingErr.isEmpty {
-                    stderrBox.append(String(decoding: remainingErr, as: UTF8.self))
+                    let text = String(decoding: remainingErr, as: UTF8.self)
+                    stderrBox.append(text)
+                    for line in text.components(separatedBy: .newlines) {
+                        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            let updated = parserBox.ingestStderrLine(trimmed)
+                            onEvent(.progress(updated))
+                        }
+                    }
                 }
 
                 continuation.resume(returning: proc.terminationStatus)
@@ -115,20 +269,45 @@ public actor RsyncOffloadService {
             return
         }
 
+        let errLines = stderrBox.text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let troubleItems = RsyncErrorParser.extractTroubleItems(
+            fromStderrLines: errLines,
+            sourcePath: config.sourcePath
+        )
+
+        let summaryLine = finalProgress.recentLines.last(where: { $0.lowercased().hasPrefix("sent ") })
+
         if exitStatus == 0 {
-            let summaryLine = finalProgress.recentLines.last(where: { $0.lowercased().hasPrefix("sent ") })
+            let summary = summaryLine
                 ?? (finalProgress.filesTransferredCount > 0
                     ? "Synced \(finalProgress.filesTransferredCount) file(s)"
                     : "Destination already up to date")
-            onEvent(.completed(summary: summaryLine, filesCount: finalProgress.filesTransferredCount))
+            onEvent(.completed(summary: summary, filesCount: finalProgress.filesTransferredCount, skippedItems: []))
+        } else if (exitStatus == 23 || exitStatus == 24) && summaryLine != nil {
+            // rsync completed the transfer phase and printed its final `sent ...` summary,
+            // only skipping unreadable/vanished items along the way.
+            let skipCount = max(troubleItems.count, 1)
+            let base = finalProgress.filesTransferredCount > 0
+                ? "Synced \(finalProgress.filesTransferredCount) file(s)"
+                : "Transfer finished"
+            let summary = "\(base) · \(skipCount) skipped"
+            onEvent(.completed(summary: summary, filesCount: finalProgress.filesTransferredCount, skippedItems: troubleItems))
         } else {
-            let errLines = stderrBox.text
-                .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
             let stdoutFallback = finalProgress.recentLines.last(where: { !$0.isEmpty })
-            let message = errLines.first ?? stdoutFallback ?? "rsync exited with status \(exitStatus)"
-            onEvent(.failed(message))
+            let message = RsyncErrorParser.bestFailureMessage(
+                fromStderrLines: errLines,
+                stdoutFallback: stdoutFallback,
+                exitStatus: exitStatus
+            )
+            onEvent(.failed(
+                message: message,
+                troubleItems: troubleItems,
+                errorLog: Array(errLines.suffix(20))
+            ))
         }
     }
 }
@@ -141,6 +320,12 @@ private final class ParserBox: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return parser.ingest(chunk)
+    }
+
+    func ingestStderrLine(_ line: String) -> RsyncProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        return parser.ingestStderrLine(line)
     }
 
     func flush() -> RsyncProgress {

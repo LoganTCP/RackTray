@@ -815,16 +815,19 @@ public final class HUDViewModel {
                     switch event {
                     case .progress(let progress):
                         self.offloadState = .running(progress)
-                    case .completed(let summary, let filesCount):
+                    case .completed(let summary, let filesCount, let skippedItems):
                         self.offloadState = .succeeded(
                             summary: summary,
                             completedAt: Date(),
-                            filesCount: filesCount
+                            filesCount: filesCount,
+                            skippedItems: skippedItems
                         )
                         if notify {
                             Task {
                                 _ = await self.notificationService.sendNotification(
-                                    title: "RackTray — Backup Complete",
+                                    title: skippedItems.isEmpty
+                                        ? "RackTray — Backup Complete"
+                                        : "RackTray — Backup Complete (\(skippedItems.count) skipped)",
                                     subtitle: "One-Way Folder Backup",
                                     body: summary
                                 )
@@ -832,8 +835,13 @@ public final class HUDViewModel {
                         }
                     case .cancelled:
                         self.offloadState = .cancelled(at: Date())
-                    case .failed(let message):
-                        self.offloadState = .failed(message: message, at: Date())
+                    case .failed(let message, let troubleItems, let errorLog):
+                        self.offloadState = .failed(
+                            message: message,
+                            at: Date(),
+                            troubleItems: troubleItems,
+                            errorLog: errorLog
+                        )
                     }
                 }
             }
@@ -844,6 +852,40 @@ public final class HUDViewModel {
         Task {
             await offloadService.cancel()
         }
+    }
+
+    public func isBackupPatternExcluded(_ pattern: String) -> Bool {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return settings.offload.excludePatterns.contains(where: { existing in
+            let normExisting = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+            return normExisting == trimmed || normExisting == trimmed + "/" || normExisting + "/" == trimmed
+        })
+    }
+
+    public func addBackupExcludePatterns(_ patterns: [String], retryAfter: Bool = false) {
+        var changed = false
+        for raw in patterns {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !isBackupPatternExcluded(trimmed) else { continue }
+            settings.offload.excludePatterns.append(trimmed)
+            changed = true
+        }
+        if changed {
+            try? settingsStore.saveSettings(settings)
+        }
+        if retryAfter {
+            startOffload()
+        }
+    }
+
+    public func removeBackupExcludePattern(_ pattern: String) {
+        settings.offload.excludePatterns.removeAll { $0 == pattern }
+        try? settingsStore.saveSettings(settings)
+    }
+
+    public func addMacOSHomeDefaultExcludes() {
+        addBackupExcludePatterns(OffloadConfig.macOSHomeDefaultExcludes, retryAfter: false)
     }
 
     // MARK: - Demo Mode

@@ -1,8 +1,12 @@
 import RackTrayCore
 import SwiftUI
 
+private typealias ViewState<Value> = SwiftUI.State<Value>
+
 public struct OffloadSectionView: View {
     @Bindable var viewModel: HUDViewModel
+    @ViewState private var showTroubleDetails = false
+    @ViewState private var showErrorLog = false
 
     public init(viewModel: HUDViewModel) {
         self.viewModel = viewModel
@@ -267,22 +271,75 @@ public struct OffloadSectionView: View {
             .padding(8)
             .background(.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-        case .succeeded(let summary, let completedAt, _):
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                    .font(.system(size: 11))
-                Text(summary)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer()
-                Text(completedAt, style: .time)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
+        case .succeeded(let summary, let completedAt, _, let skippedItems):
+            if skippedItems.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.system(size: 11))
+                    Text(summary)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(completedAt, style: .time)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(7)
+                .background(.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                let unexcluded = skippedItems.filter { !viewModel.isBackupPatternExcluded($0.pattern) }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundStyle(.orange)
+                            .font(.system(size: 11))
+                        Text(summary)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(completedAt, style: .time)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    HStack(spacing: 6) {
+                        if !unexcluded.isEmpty {
+                            Button {
+                                viewModel.addBackupExcludePatterns(unexcluded.map(\.pattern), retryAfter: false)
+                            } label: {
+                                Label("Exclude Skipped (\(unexcluded.count))", systemImage: "eye.slash")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        } else {
+                            Label("All skipped paths excluded", systemImage: "checkmark")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Button(showTroubleDetails ? "Hide Details" : "Details (\(skippedItems.count))") {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                showTroubleDetails.toggle()
+                            }
+                        }
+                        .font(.system(size: 10, weight: .medium))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.orange)
+                    }
+
+                    if showTroubleDetails {
+                        troubleItemsList(skippedItems)
+                    }
+                }
+                .padding(7)
+                .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            .padding(7)
-            .background(.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
         case .cancelled(let at):
             HStack(spacing: 6) {
@@ -298,20 +355,134 @@ public struct OffloadSectionView: View {
                     .foregroundStyle(.secondary)
             }
 
-        case .failed(let message, _):
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-                    .font(.system(size: 11))
-                Text(message)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.red)
-                    .lineLimit(3)
-                Spacer()
+        case .failed(let message, _, let troubleItems, let errorLog):
+            let unexcluded = troubleItems.filter { !viewModel.isBackupPatternExcluded($0.pattern) }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .font(.system(size: 11))
+                    Text(message)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.red)
+                        .lineLimit(3)
+                    Spacer()
+                }
+
+                if !troubleItems.isEmpty || !errorLog.isEmpty {
+                    HStack(spacing: 6) {
+                        if !unexcluded.isEmpty {
+                            Button {
+                                viewModel.addBackupExcludePatterns(unexcluded.map(\.pattern), retryAfter: true)
+                            } label: {
+                                Label(
+                                    unexcluded.count == 1 ? "Exclude & Retry" : "Exclude \(unexcluded.count) & Retry",
+                                    systemImage: "arrow.clockwise"
+                                )
+                                .font(.system(size: 10, weight: .semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                            .controlSize(.mini)
+
+                            Button {
+                                viewModel.addBackupExcludePatterns(unexcluded.map(\.pattern), retryAfter: false)
+                            } label: {
+                                Text("+ Exclude")
+                                    .font(.system(size: 10, weight: .medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+
+                        Spacer()
+
+                        if !troubleItems.isEmpty {
+                            Button(showTroubleDetails ? "Hide Paths" : "Paths (\(troubleItems.count))") {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    showTroubleDetails.toggle()
+                                }
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.orange)
+                        }
+
+                        if !errorLog.isEmpty {
+                            Button(showErrorLog ? "Hide Log" : "Log") {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    showErrorLog.toggle()
+                                }
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if showTroubleDetails && !troubleItems.isEmpty {
+                    troubleItemsList(troubleItems)
+                }
+
+                if showErrorLog && !errorLog.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(errorLog.enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 88)
+                    .padding(6)
+                    .background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
             }
             .padding(7)
             .background(.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
+    }
+
+    private func troubleItemsList(_ items: [RsyncSkippedItem]) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(items) { item in
+                    let alreadyExcluded = viewModel.isBackupPatternExcluded(item.pattern)
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.pattern)
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(item.reason)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if alreadyExcluded {
+                            Text("Excluded")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.green)
+                        } else {
+                            Button("+ Exclude") {
+                                viewModel.addBackupExcludePatterns([item.pattern], retryAfter: false)
+                            }
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .frame(maxHeight: 96)
+        .padding(6)
+        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
     private var unconfiguredRow: some View {

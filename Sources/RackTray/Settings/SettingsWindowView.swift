@@ -14,6 +14,7 @@ public struct SettingsWindowView: View {
     @ViewState private var showARMAdvanced = false
     @ViewState private var showHandBrakeAdvanced = false
     @ViewState private var showBackupAdvanced = false
+    @ViewState private var newExcludePattern: String = ""
 
     // Inline Shortcut Editor state
     @ViewState private var editingShortcutID: UUID?
@@ -1198,74 +1199,123 @@ public struct SettingsWindowView: View {
                 )
 
                 if viewModel.settings.showBackupModule {
-                    labeledField(
-                        "Local Source Folder",
-                        info: ("Source Folder", "~/Documents/Projects", "Contents of this folder are copied one-way with rsync -avh --progress (strictly without --delete).")
-                    ) {
-                        HStack(spacing: 6) {
-                            TextField("~/Documents/Projects", text: $viewModel.settings.offload.sourcePath)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 11.5, design: .monospaced))
-                            Button("Choose…") {
-                                if let path = pickPath(directoriesOnly: true) {
-                                    viewModel.settings.offload.sourcePath = path
-                                }
+                    let isTransferActive = viewModel.offloadState.isRunning
+
+                    if isTransferActive {
+                        HStack(spacing: 8) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(viewModel.themePalette.backupAccent)
+                            Text("Transfer in progress — connection and path settings are locked until the backup finishes.")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Button(role: .destructive) {
+                                viewModel.cancelOffload()
+                            } label: {
+                                Label("Stop", systemImage: "stop.fill")
+                                    .font(.system(size: 10, weight: .semibold))
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .controlSize(.mini)
                         }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(viewModel.themePalette.backupAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
 
-                    Picker("Target Type", selection: $viewModel.settings.offload.targetType) {
-                        ForEach(OffloadTargetType.allCases) { target in
-                            Text(target.displayName).tag(target)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-
-                    if viewModel.settings.offload.targetType == .ssh {
-                        HStack(alignment: .bottom, spacing: 10) {
-                            labeledField(
-                                "SSH Host",
-                                info: ("SSH Backup Host", "root @ 192.168.1.x", "Requires passwordless SSH key auth to the remote host.")
-                            ) {
-                                HStack(alignment: .bottom, spacing: 5) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("User")
-                                            .font(.system(size: 9, weight: .medium))
-                                            .foregroundStyle(.tertiary)
-                                        TextField("root", text: $viewModel.backupSSHEndpoint.user)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .frame(width: 96)
-                                    }
-                                    Text("@")
-                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.bottom, 3)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("IP / Hostname")
-                                            .font(.system(size: 9, weight: .medium))
-                                            .foregroundStyle(.tertiary)
-                                        TextField("192.168.1.x", text: $viewModel.backupSSHEndpoint.host)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: 11, design: .monospaced))
+                    VStack(alignment: .leading, spacing: 10) {
+                        labeledField(
+                            "Local Source Folder",
+                            info: ("Source Folder", "~/Documents/Projects", "Contents of this folder are copied one-way with rsync -avh --progress (strictly without --delete).")
+                        ) {
+                            HStack(spacing: 6) {
+                                TextField("~/Documents/Projects", text: $viewModel.settings.offload.sourcePath)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                Button("Choose…") {
+                                    if let path = pickPath(directoriesOnly: true) {
+                                        viewModel.settings.offload.sourcePath = path
                                     }
                                 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
-
-                            labeledField(
-                                "Remote Folder Path",
-                                info: ("Remote Backup Path", "/mnt/backups/", "Destination folder on the SSH server where files will be synced one-way.")
-                            ) {
-                                TextField("/mnt/backups/", text: $viewModel.backupSSHEndpoint.remotePath)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 11, design: .monospaced))
-                            }
-                            .frame(width: 175)
                         }
 
+                        Picker("Target Type", selection: $viewModel.settings.offload.targetType) {
+                            ForEach(OffloadTargetType.allCases) { target in
+                                Text(target.displayName).tag(target)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .controlSize(.small)
+
+                        if viewModel.settings.offload.targetType == .ssh {
+                            HStack(alignment: .bottom, spacing: 10) {
+                                labeledField(
+                                    "SSH Host",
+                                    info: ("SSH Backup Host", "root @ 192.168.1.x", "Requires passwordless SSH key auth to the remote host.")
+                                ) {
+                                    HStack(alignment: .bottom, spacing: 5) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("User")
+                                                .font(.system(size: 9, weight: .medium))
+                                                .foregroundStyle(.tertiary)
+                                            TextField("root", text: $viewModel.backupSSHEndpoint.user)
+                                                .textFieldStyle(.roundedBorder)
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .frame(width: 96)
+                                        }
+                                        Text("@")
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.bottom, 3)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("IP / Hostname")
+                                                .font(.system(size: 9, weight: .medium))
+                                                .foregroundStyle(.tertiary)
+                                            TextField("192.168.1.x", text: $viewModel.backupSSHEndpoint.host)
+                                                .textFieldStyle(.roundedBorder)
+                                                .font(.system(size: 11, design: .monospaced))
+                                        }
+                                    }
+                                }
+
+                                labeledField(
+                                    "Remote Folder Path",
+                                    info: ("Remote Backup Path", "/mnt/backups/", "Destination folder on the SSH server where files will be synced one-way.")
+                                ) {
+                                    TextField("/mnt/backups/", text: $viewModel.backupSSHEndpoint.remotePath)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11, design: .monospaced))
+                                }
+                                .frame(width: 175)
+                            }
+                        } else {
+                            labeledField(
+                                "Mounted SMB Destination Folder",
+                                info: ("Mounted SMB Destination", "/Volumes/Backups/Folder/", "Mount your SMB share in Finder first (⌘K). RackTray checks that /Volumes/<Share> is mounted before syncing.")
+                            ) {
+                                HStack(spacing: 6) {
+                                    TextField("/Volumes/Backups/Folder/", text: $viewModel.settings.offload.destinationTarget)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                    Button("Choose…") {
+                                        if let path = pickPath(directoriesOnly: true) {
+                                            viewModel.settings.offload.destinationTarget = path
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+                    .disabled(isTransferActive)
+                    .opacity(isTransferActive ? 0.6 : 1.0)
+
+                    if viewModel.settings.offload.targetType == .ssh {
                         VStack(alignment: .leading, spacing: 6) {
                             Toggle("Mount & open companion SMB share in Finder", isOn: $viewModel.settings.offload.sshMountSMBEnabled)
                                 .font(.system(size: 11))
@@ -1284,24 +1334,6 @@ public struct SettingsWindowView: View {
                         }
                         .padding(8)
                         .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    } else {
-                        labeledField(
-                            "Mounted SMB Destination Folder",
-                            info: ("Mounted SMB Destination", "/Volumes/Backups/Folder/", "Mount your SMB share in Finder first (⌘K). RackTray checks that /Volumes/<Share> is mounted before syncing.")
-                        ) {
-                            HStack(spacing: 6) {
-                                TextField("/Volumes/Backups/Folder/", text: $viewModel.settings.offload.destinationTarget)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                Button("Choose…") {
-                                    if let path = pickPath(directoriesOnly: true) {
-                                        viewModel.settings.offload.destinationTarget = path
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
                     }
 
                     Divider().opacity(0.4)
@@ -1367,6 +1399,109 @@ public struct SettingsWindowView: View {
                     .padding(9)
                     .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
+                    // Excluded Files & Folders (--exclude)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 5) {
+                            Text("Excluded Files & Folders")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            FieldInfoButton(
+                                title: "Rsync Exclude Patterns",
+                                example: "/Library/Caches/, .Trash/, *.tmp",
+                                detail: "Skip unreadable, protected, or unwanted files/folders using rsync --exclude rules. Leading `/` anchors a path to your Source Folder. Tip: when backing up ~, use '+ macOS Home Defaults' or grant RackTray Full Disk Access in System Settings."
+                            )
+                            if !viewModel.settings.offload.excludePatterns.isEmpty {
+                                Text("\(viewModel.settings.offload.excludePatterns.count)")
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(.primary.opacity(0.08), in: Capsule())
+                            }
+                            Spacer()
+                            Button {
+                                viewModel.addMacOSHomeDefaultExcludes()
+                            } label: {
+                                Label("macOS Home Defaults", systemImage: "plus.circle")
+                                    .font(.system(size: 10, weight: .medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("Add common macOS TCC-protected ~/Library folders, Caches, .Trash, and .DS_Store")
+
+                            if !viewModel.settings.offload.excludePatterns.isEmpty {
+                                Button("Clear") {
+                                    viewModel.settings.offload.excludePatterns.removeAll()
+                                }
+                                .font(.system(size: 10, weight: .medium))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        HStack(spacing: 6) {
+                            TextField("/Library/Caches/ or *.tmp", text: $newExcludePattern)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11, design: .monospaced))
+                                .onSubmit {
+                                    addDraftExcludePattern()
+                                }
+
+                            Button("Add") {
+                                addDraftExcludePattern()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(newExcludePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                            Button("Browse…") {
+                                if let picked = pickFileOrDirectory(initialDirectory: viewModel.settings.offload.sourcePath) {
+                                    let rel = RsyncCommandBuilder.relativeExcludePattern(
+                                        forPath: picked,
+                                        sourcePath: viewModel.settings.offload.sourcePath
+                                    )
+                                    viewModel.addBackupExcludePatterns([rel], retryAfter: false)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        if viewModel.settings.offload.excludePatterns.isEmpty {
+                            Text("No excluded paths yet. Trouble files reported by rsync can also be excluded in one click from the Folder Backup card.")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach(viewModel.settings.offload.excludePatterns, id: \.self) { pattern in
+                                        HStack(spacing: 6) {
+                                            Text(pattern)
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                            Spacer()
+                                            Button {
+                                                viewModel.removeBackupExcludePattern(pattern)
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help("Remove exclusion")
+                                        }
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    }
+                                }
+                            }
+                            .frame(maxHeight: 118)
+                        }
+                    }
+                    .padding(9)
+                    .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
                     Toggle("Advanced Options", isOn: $showBackupAdvanced)
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -1389,6 +1524,8 @@ public struct SettingsWindowView: View {
                                             .font(.system(size: 11, design: .monospaced))
                                     }
                                 }
+                                .disabled(isTransferActive)
+                                .opacity(isTransferActive ? 0.6 : 1.0)
                             }
 
                             VStack(alignment: .leading, spacing: 3) {
@@ -1832,6 +1969,35 @@ public struct SettingsWindowView: View {
             }
             content()
         }
+    }
+
+    private func addDraftExcludePattern() {
+        let trimmed = newExcludePattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let normalized = RsyncCommandBuilder.relativeExcludePattern(
+            forPath: trimmed,
+            sourcePath: viewModel.settings.offload.sourcePath
+        )
+        viewModel.addBackupExcludePatterns([normalized], retryAfter: false)
+        newExcludePattern = ""
+    }
+
+    private func pickFileOrDirectory(initialDirectory: String) -> String? {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.prompt = "Exclude"
+        let trimmed = initialDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let expanded = NSString(string: trimmed).expandingTildeInPath
+            if FileManager.default.fileExists(atPath: expanded) {
+                panel.directoryURL = URL(fileURLWithPath: expanded)
+            }
+        }
+        return panel.runModal() == .OK ? panel.url?.path : nil
     }
 
     private func pickPath(directoriesOnly: Bool) -> String? {

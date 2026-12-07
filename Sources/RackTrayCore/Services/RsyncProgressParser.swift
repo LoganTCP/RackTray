@@ -27,6 +27,13 @@ public struct RsyncProgressParser: Sendable {
         return progress
     }
 
+    public mutating func ingestStderrLine(_ rawLine: String) -> RsyncProgress {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return progress }
+        appendRecentLine(trimmed)
+        return progress
+    }
+
     public mutating func flush() -> RsyncProgress {
         if !lineBuffer.isEmpty {
             let remaining = lineBuffer

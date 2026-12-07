@@ -196,6 +196,32 @@ public struct OffloadConfig: Codable, Sendable, Equatable {
     public var sshSMBShareURL: String
     /// Recurring automatic backup schedule (disabled by default).
     public var schedule: BackupScheduleConfig
+    /// Optional rsync `--exclude=<pattern>` rules (e.g., `/Library/Caches/`, `*.tmp`, `.DS_Store`).
+    public var excludePatterns: [String]
+
+    /// Common macOS home-directory paths (TCC-protected databases, caches, trash) that typically
+    /// trigger `Operation not permitted` or transient errors when backing up `~`.
+    public static let macOSHomeDefaultExcludes: [String] = [
+        "/Library/Caches/",
+        "/Library/Application Support/CallHistoryTransactions/",
+        "/Library/Application Support/CallHistoryDB/",
+        "/Library/Application Support/MobileSync/",
+        "/Library/Application Support/FileProvider/",
+        "/Library/CloudStorage/",
+        "/Library/Mail/",
+        "/Library/Messages/",
+        "/Library/Safari/",
+        "/Library/HomeKit/",
+        "/Library/Suggestions/",
+        "/Library/PersonalizationPortrait/",
+        "/Library/Metadata/",
+        "/Library/Cookies/",
+        "/Library/Accounts/",
+        "/Library/IdentityServices/",
+        "/Library/CoreFollowUp/",
+        "/.Trash/",
+        ".DS_Store"
+    ]
 
     public init(
         sourcePath: String = "",
@@ -207,7 +233,8 @@ public struct OffloadConfig: Codable, Sendable, Equatable {
         preserveTrailingSlash: Bool = true,
         sshMountSMBEnabled: Bool = false,
         sshSMBShareURL: String = "",
-        schedule: BackupScheduleConfig = BackupScheduleConfig()
+        schedule: BackupScheduleConfig = BackupScheduleConfig(),
+        excludePatterns: [String] = []
     ) {
         self.sourcePath = sourcePath
         self.targetType = targetType
@@ -219,6 +246,7 @@ public struct OffloadConfig: Codable, Sendable, Equatable {
         self.sshMountSMBEnabled = sshMountSMBEnabled
         self.sshSMBShareURL = sshSMBShareURL
         self.schedule = schedule
+        self.excludePatterns = excludePatterns
     }
 
     public init(from decoder: Decoder) throws {
@@ -233,6 +261,7 @@ public struct OffloadConfig: Codable, Sendable, Equatable {
         self.sshMountSMBEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .sshMountSMBEnabled)) ?? false
         self.sshSMBShareURL = (try? c.decodeIfPresent(String.self, forKey: .sshSMBShareURL)) ?? ""
         self.schedule = (try? c.decodeIfPresent(BackupScheduleConfig.self, forKey: .schedule)) ?? BackupScheduleConfig()
+        self.excludePatterns = (try? c.decodeIfPresent([String].self, forKey: .excludePatterns)) ?? []
     }
 
     public var isConfigured: Bool {
@@ -286,12 +315,28 @@ public struct RsyncProgress: Sendable, Equatable {
     }
 }
 
+public struct RsyncSkippedItem: Sendable, Equatable, Identifiable {
+    public var id: String { pattern }
+    /// Normalized rsync `--exclude` pattern (relative to source root when possible, e.g. `/Library/Mail`).
+    public let pattern: String
+    /// Original path reported by `rsync`.
+    public let rawPath: String
+    /// Short error reason reported by `rsync` (e.g. `Operation not permitted`, `Permission denied`).
+    public let reason: String
+
+    public init(pattern: String, rawPath: String, reason: String) {
+        self.pattern = pattern
+        self.rawPath = rawPath
+        self.reason = reason
+    }
+}
+
 public enum OffloadRunState: Sendable, Equatable {
     case idle
     case running(RsyncProgress)
-    case succeeded(summary: String, completedAt: Date, filesCount: Int)
+    case succeeded(summary: String, completedAt: Date, filesCount: Int, skippedItems: [RsyncSkippedItem] = [])
     case cancelled(at: Date)
-    case failed(message: String, at: Date)
+    case failed(message: String, at: Date, troubleItems: [RsyncSkippedItem] = [], errorLog: [String] = [])
 
     public var isRunning: Bool {
         if case .running = self { return true }

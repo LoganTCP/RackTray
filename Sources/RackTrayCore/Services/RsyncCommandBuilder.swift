@@ -91,8 +91,17 @@ public enum RsyncCommandBuilder {
             }
         }
 
-        // Core safe one-way flags: archive, verbose, human-readable, live progress. Never --delete.
-        var args: [String] = ["-avh", "--progress"]
+        // Core safe one-way flags: archive, verbose, human-readable, live progress,
+        // and skip special files/sockets/device nodes that often abort backups of `~`. Never --delete.
+        var args: [String] = ["-avh", "--progress", "--no-specials", "--no-devices"]
+
+        // User-configured exclude patterns (skip unreadable/unwanted files & folders)
+        var seenExcludes = Set<String>()
+        for rawPattern in config.excludePatterns {
+            let trimmed = rawPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seenExcludes.insert(trimmed).inserted else { continue }
+            args.append("--exclude=\(trimmed)")
+        }
 
         // Defensive filter in case extraArguments are ever supplied
         let safeExtras = sanitizeArguments(extraArguments)
@@ -178,6 +187,28 @@ public enum RsyncCommandBuilder {
 
         let quoted = "'" + unescaped.replacingOccurrences(of: "'", with: "'\\''") + "'"
         return "\(hostPrefix)\(quoted)"
+    }
+
+    /// Converts an absolute or tilde-prefixed path into a clean rsync `--exclude` pattern anchored
+    /// to `sourcePath` when inside the source folder (e.g. `/Users/me/Library/Mail` with source `~`
+    /// becomes `/Library/Mail`).
+    public static func relativeExcludePattern(forPath path: String, sourcePath: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        let expandedTarget = NSString(string: trimmed).expandingTildeInPath
+        var normalizedSource = NSString(string: sourcePath.trimmingCharacters(in: .whitespacesAndNewlines))
+            .expandingTildeInPath
+        while normalizedSource.count > 1 && normalizedSource.hasSuffix("/") {
+            normalizedSource.removeLast()
+        }
+
+        if !normalizedSource.isEmpty && expandedTarget.hasPrefix(normalizedSource + "/") {
+            let rel = String(expandedTarget.dropFirst(normalizedSource.count))
+            return rel.hasPrefix("/") ? rel : "/\(rel)"
+        }
+
+        return trimmed
     }
 
     public static func sanitizeArguments(_ args: [String]) -> [String] {

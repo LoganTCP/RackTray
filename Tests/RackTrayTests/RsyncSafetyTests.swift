@@ -92,7 +92,7 @@ struct RsyncSafetyTests {
             switch event {
             case .completed:
                 outcome.completed = true
-            case .failed(let msg):
+            case .failed(let msg, _, _):
                 outcome.failedMessage = msg
             default:
                 break
@@ -157,7 +157,7 @@ struct RsyncSafetyTests {
         await service.runOffload(config: smbConfig) { event in
             switch event {
             case .completed: outcome.completed = true
-            case .failed(let msg): outcome.failedMessage = msg
+            case .failed(let msg, _, _): outcome.failedMessage = msg
             default: break
             }
         }
@@ -165,5 +165,123 @@ struct RsyncSafetyTests {
         #expect(outcome.failedMessage == nil)
         #expect(outcome.completed == true)
         #expect(fm.fileExists(atPath: destDir.appendingPathComponent("My File.txt").path))
+    }
+
+    @Test("Builds --exclude rules, parses rsync trouble paths, and skips excluded directories cleanly")
+    func handlesExcludesAndTroublePaths() async throws {
+        // 1. Verify --exclude + --no-specials + --no-devices and deduplication
+        let config = OffloadConfig(
+            sourcePath: "/Users/testuser",
+            targetType: .ssh,
+            destinationTarget: "root@192.168.1.5:/mnt/backups/",
+            excludePatterns: [
+                "/Library/Application Support/CallHistoryTransactions/",
+                ".DS_Store",
+                ".DS_Store",
+                "  "
+            ]
+        )
+        let invocation = try RsyncCommandBuilder.build(config: config, validateFilesystem: false)
+        #expect(invocation.arguments.contains("--no-specials"))
+        #expect(invocation.arguments.contains("--no-devices"))
+        #expect(invocation.arguments.contains("--exclude=/Library/Application Support/CallHistoryTransactions/"))
+        #expect(invocation.arguments.filter { $0 == "--exclude=.DS_Store" }.count == 1)
+
+        // 2. Verify relative exclude pattern normalization
+        #expect(
+            RsyncCommandBuilder.relativeExcludePattern(
+                forPath: "/Users/testuser/Library/Application Support/CallHistoryTransactions",
+                sourcePath: "/Users/testuser"
+            ) == "/Library/Application Support/CallHistoryTransactions"
+        )
+
+        // 3. Verify macOS openrsync & GNU rsync stderr trouble path extraction
+        let stderrSample = [
+            "rsync(46286): warning: /Users/testuser/Library/Application Support/CallHistoryTransactions: unreadable directory: Operation not permitted",
+            "rsync(46703): error: /Users/testuser/Documents/locked.db: open (2) in /Users/testuser: Permission denied",
+            "rsync: [sender] opendir \"/Users/testuser/Library/Safari\" failed: Operation not permitted (1)",
+            "file has vanished: \"/Users/testuser/Library/Caches/temp.dat\"",
+            "rsync(46286): warning: child 46287 exited with status 23"
+        ]
+        let items = RsyncErrorParser.extractTroubleItems(fromStderrLines: stderrSample, sourcePath: "/Users/testuser")
+        #expect(items.count == 4)
+        #expect(items[0].pattern == "/Library/Application Support/CallHistoryTransactions")
+        #expect(items[0].reason == "Operation not permitted")
+        #expect(items[1].pattern == "/Documents/locked.db")
+        #expect(items[1].reason == "Permission denied")
+        #expect(items[2].pattern == "/Library/Safari")
+        #expect(items[3].pattern == "/Library/Caches/temp.dat")
+
+        // Prefer explicit error line over earlier non-fatal warning
+        let bestMsg = RsyncErrorParser.bestFailureMessage(fromStderrLines: stderrSample, stdoutFallback: nil, exitStatus: 23)
+        #expect(bestMsg.contains("locked.db"))
+
+        // 4. Real local rsync with a chmod 000 directory -> detects skipped item, then passes cleanly once excluded
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("racktray-exclude-\(UUID().uuidString)")
+        let sourceDir = tempRoot.appendingPathComponent("src")
+        let lockedDir = sourceDir.appendingPathComponent("Library/CallHistory Transactions")
+        let afterDir = sourceDir.appendingPathComponent("z_after")
+        let destDir = tempRoot.appendingPathComponent("dst")
+
+        try fm.createDirectory(at: lockedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: afterDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+        try "secret".write(to: lockedDir.appendingPathComponent("db.sqlite"), atomically: true, encoding: .utf8)
+        try "copied".write(to: afterDir.appendingPathComponent("ok.txt"), atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedDir.path)
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDir.path)
+            try? fm.removeItem(at: tempRoot)
+        }
+
+        var localConfig = OffloadConfig(
+            sourcePath: sourceDir.path,
+            targetType: .smb,
+            destinationTarget: destDir.path + "/"
+        )
+
+        final class RunResultBox: @unchecked Sendable {
+            var completed = false
+            var skipped: [RsyncSkippedItem] = []
+            var failedMessage: String?
+        }
+
+        // First run: detects locked folder as skipped item while still syncing other files
+        let service = RsyncOffloadService()
+        let firstRun = RunResultBox()
+        await service.runOffload(config: localConfig) { event in
+            switch event {
+            case .completed(_, _, let skipped):
+                firstRun.completed = true
+                firstRun.skipped = skipped
+            case .failed(let msg, _, _):
+                firstRun.failedMessage = msg
+            default:
+                break
+            }
+        }
+        #expect(firstRun.failedMessage == nil)
+        #expect(firstRun.completed == true)
+        #expect(firstRun.skipped.contains(where: { $0.pattern == "/Library/CallHistory Transactions" }))
+        #expect(fm.fileExists(atPath: destDir.appendingPathComponent("z_after/ok.txt").path))
+
+        // Second run: after excluding the detected trouble pattern, exits cleanly with zero skipped items
+        localConfig.excludePatterns = firstRun.skipped.map(\.pattern)
+        let secondRun = RunResultBox()
+        await service.runOffload(config: localConfig) { event in
+            switch event {
+            case .completed(_, _, let skipped):
+                secondRun.completed = true
+                secondRun.skipped = skipped
+            case .failed(let msg, _, _):
+                secondRun.failedMessage = msg
+            default:
+                break
+            }
+        }
+        #expect(secondRun.failedMessage == nil)
+        #expect(secondRun.completed == true)
+        #expect(secondRun.skipped.isEmpty)
     }
 }
