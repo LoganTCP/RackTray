@@ -1,0 +1,55 @@
+name: Feature Request
+description: Suggest a new feature, module, or enhancement for RackTray
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make RackTray better for your homelab? Share it below!
+        You can also check the **[RackTray Roadmap](https://github.com/LoganTCP/RackTray/wiki/Roadmap)** to see what's already planned.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Related Area / Module
+      options:
+        - Proxmox VE
+        - ARM Disc Ripper
+        - HandBrake Server
+        - Folder Backup (rsync)
+        - Additional Shortcuts
+        - Desktop Glass Widget
+        - Settings Window / Setup Wizard
+        - Themes & Appearance
+        - Notifications
+        - New Module / Integration
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case / Problem
+      description: What homelab workflow or problem would this feature help with?
+      placeholder: "e.g. I run multiple Proxmox clusters / want to monitor..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you'd like this to work in the HUD, Desktop Widget, or Settings.
+      placeholder: "Describe the ideal behavior or UI..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context or Mockups
+      description: Add any screenshots, links, API docs, or examples that would help.
+    validations:
+      required: false

@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: RackTray Wiki & Setup Guides
+    url: https://github.com/LoganTCP/RackTray/wiki
+    about: Step-by-step setup guides for Proxmox VE, ARM, HandBrake Server, Folder Backup, and Themes.
+  - name: Roadmap
+    url: https://github.com/LoganTCP/RackTray/wiki/Roadmap
+    about: Check completed milestones and upcoming planned features before opening a feature request.
+  - name: Security Vulnerability? Report Privately
+    url: https://github.com/LoganTCP/RackTray/security/advisories/new
+    about: Please do not open a public issue for security vulnerabilities — submit a private advisory instead.

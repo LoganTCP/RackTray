@@ -1,0 +1,97 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in RackTray
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please fill out the details below so we can reproduce and fix it quickly.
+        > **Privacy reminder:** Please redact any Proxmox API secrets, API keys, or private Tailscale/LAN hostnames before sharing logs or screenshots.
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: Affected Area / Module
+      description: Which part of RackTray is affected?
+      options:
+        - Proxmox VE
+        - ARM Disc Ripper
+        - HandBrake Server
+        - Folder Backup (rsync)
+        - Additional Shortcuts
+        - Desktop Glass Widget
+        - Settings Window / Setup Wizard
+        - Themes & Appearance
+        - Notifications
+        - Installation / DMG
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: RackTray Version
+      description: Found in Settings → About (or Help → About RackTray).
+      placeholder: "e.g. v1.4.0 (or built from main)"
+    validations:
+      required: true
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS Version & Architecture
+      description: Check Apple Menu → About This Mac.
+      placeholder: "e.g. macOS 15.5 (Apple Silicon) or macOS 26 (Intel)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: A clear and concise description of the bug.
+      placeholder: "Describe what went wrong..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen instead?
+      placeholder: "Describe what should have happened..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Help us reproduce the issue step by step.
+      value: |
+        1. Open RackTray...
+        2. Configure / click...
+        3. Observe...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, Screenshots, or Extra Context
+      description: Paste any relevant redacted logs (e.g. HandBrake/ARM output, rsync log drawer lines) or drag-and-drop screenshots here.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-Submission Checklist
+      options:
+        - label: I have removed any API tokens, keys, or private hostnames from my report.
+          required: true
+        - label: I checked existing issues and the RackTray Wiki to make sure this isn't already covered.
+          required: false
