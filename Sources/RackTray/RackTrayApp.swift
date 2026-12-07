@@ -12,15 +12,18 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var hostingController: NSHostingController<PopoverRootView>!
     private var desktopWidgetController: DesktopWidgetController!
     private var setupWizardController: SetupWizardController!
+    private var settingsWindowController: SettingsWindowController!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Keep RackTray strictly in the macOS menu bar with no Dock icon
         NSApplication.shared.setActivationPolicy(.accessory)
+        setupMainMenu()
 
         setupPopover()
         setupStatusItem()
         desktopWidgetController = DesktopWidgetController(viewModel: viewModel)
         setupWizardController = SetupWizardController(viewModel: viewModel)
+        settingsWindowController = SettingsWindowController(viewModel: viewModel)
         wireViewModelCallbacks()
 
         viewModel.startMonitoring()
@@ -31,6 +34,75 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         if !viewModel.settings.hasCompletedOnboarding {
             setupWizardController.present()
         }
+    }
+
+    // MARK: - Native macOS Application Menu Bar (shown next to Apple logo when Settings is open)
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App menu ("RackTray")
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "RackTray")
+        let aboutAppItem = NSMenuItem(title: "About RackTray", action: #selector(menuOpenAbout), keyEquivalent: "")
+        aboutAppItem.target = self
+        appMenu.addItem(aboutAppItem)
+        appMenu.addItem(.separator())
+        let prefsItem = NSMenuItem(title: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        prefsItem.target = self
+        appMenu.addItem(prefsItem)
+        appMenu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "Quit RackTray", action: #selector(menuQuit), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // File menu ("Close Window" Cmd+W)
+        let fileMenuItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
+
+        // Edit menu (enables Cut/Copy/Paste/Select All in Settings text fields)
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        editMenu.addItem(NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z"))
+        editMenu.addItem(.separator())
+        editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        // Window menu
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        windowMenu.addItem(NSMenuItem(title: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: ""))
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        // Help menu ("About RackTray" + Wiki + GitHub)
+        let helpMenuItem = NSMenuItem()
+        let helpMenu = NSMenu(title: "Help")
+        let helpAboutItem = NSMenuItem(title: "About RackTray", action: #selector(menuOpenAbout), keyEquivalent: "")
+        helpAboutItem.target = self
+        helpMenu.addItem(helpAboutItem)
+        helpMenu.addItem(.separator())
+        let wikiItem = NSMenuItem(title: "RackTray Wiki", action: #selector(menuOpenWiki), keyEquivalent: "")
+        wikiItem.target = self
+        helpMenu.addItem(wikiItem)
+        let githubItem = NSMenuItem(title: "GitHub Repository", action: #selector(menuOpenGitHub), keyEquivalent: "")
+        githubItem.target = self
+        helpMenu.addItem(githubItem)
+        helpMenuItem.submenu = helpMenu
+        mainMenu.addItem(helpMenuItem)
+
+        NSApp.mainMenu = mainMenu
     }
 
     // MARK: - Setup
@@ -103,6 +175,13 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             self?.viewModel.activeTab = .dashboard
             self?.showPopover()
         }
+        viewModel.onRequestOpenSettings = { [weak self] section in
+            if self?.popover.isShown == true {
+                self?.popover.performClose(nil)
+            }
+            self?.setupMainMenu()
+            self?.settingsWindowController?.present(section: section)
+        }
     }
 
     private func applyAppearance() {
@@ -115,6 +194,7 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         hostingController?.view.needsDisplay = true
         desktopWidgetController?.syncWithSettings()
         setupWizardController?.syncAppearance()
+        settingsWindowController?.syncAppearance()
     }
 
     // MARK: - Reactive Menu Bar Icon & Auto-Fit Observation
@@ -130,6 +210,8 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             _ = viewModel.settings.showRipperModule
             _ = viewModel.settings.showHandBrakeModule
             _ = viewModel.settings.showBackupModule
+            _ = viewModel.settings.enableAdditionalShortcuts
+            _ = viewModel.settings.additionalShortcuts
             _ = viewModel.settings.handBrake.enabled
             _ = viewModel.settings.menuBarIcon
             _ = viewModel.settings.appearanceMode
@@ -242,8 +324,23 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 
     @objc private func menuOpenSettings() {
-        viewModel.activeTab = .settings
-        showPopover()
+        viewModel.openSettings(section: nil)
+    }
+
+    @objc private func menuOpenAbout() {
+        viewModel.openSettings(section: .about)
+    }
+
+    @objc private func menuOpenWiki() {
+        if let url = URL(string: "https://github.com/LoganTCP/RackTray/wiki") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func menuOpenGitHub() {
+        if let url = URL(string: "https://github.com/LoganTCP/RackTray") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     @objc private func menuToggleDesktopWidget() {

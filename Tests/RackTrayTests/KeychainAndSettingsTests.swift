@@ -215,4 +215,61 @@ struct KeychainAndSettingsTests {
         #expect(smbIgnored.host == "")
         #expect(smbIgnored.remotePath == "/mnt/backups/")
     }
+
+    @Test("Evaluates BackupScheduleConfig due windows and prevents duplicate runs")
+    func evaluatesBackupScheduleWindows() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        var comps = DateComponents()
+        comps.year = 2026
+        comps.month = 12
+        comps.day = 6 // Sunday (weekday 1)
+        comps.hour = 2
+        comps.minute = 1
+        comps.second = 30
+        let now = cal.date(from: comps)!
+
+        var daily = BackupScheduleConfig(frequency: .daily, hour: 2, minute: 0)
+        #expect(daily.isDue(now: now, calendar: cal) == true)
+
+        // Marking lastScheduledRunAt within the slot prevents duplicate firing
+        daily.lastScheduledRunAt = now
+        #expect(daily.isDue(now: now, calendar: cal) == false)
+
+        // Outside the 5-minute grace window should not fire
+        let later = now.addingTimeInterval(600)
+        let freshDaily = BackupScheduleConfig(frequency: .daily, hour: 2, minute: 0)
+        #expect(freshDaily.isDue(now: later, calendar: cal) == false)
+
+        // Disabled schedule never fires
+        let disabled = BackupScheduleConfig(frequency: .disabled, hour: 2, minute: 0)
+        #expect(disabled.isDue(now: now, calendar: cal) == false)
+        #expect(disabled.nextRunDate(after: now, calendar: cal) == nil)
+    }
+
+    @Test("Resolves module Web GUI, SSH SMB mount URLs, and default GitHub shortcut")
+    func resolvesWebGUIAndShortcutDefaults() {
+        var settings = AppSettings()
+        #expect(settings.enableAdditionalShortcuts == true)
+        #expect(settings.additionalShortcuts.count == 1)
+        #expect(settings.additionalShortcuts[0].urlString == "https://github.com/LoganTCP/RackTray")
+
+        settings.proxmoxHostURL = "https://192.168.1.10:8006"
+        settings.ripperEndpointURL = "http://192.168.1.25:8080/json?mode=joblist"
+        settings.handBrake.mode = .sshDocker
+        settings.handBrake.sshTarget = "root@192.168.1.20"
+        settings.offload.targetType = .ssh
+        settings.offload.sshMountSMBEnabled = true
+        settings.offload.sshSMBShareURL = "smb://192.168.1.30/Backups"
+
+        #expect(settings.proxmoxWebGUIURL?.absoluteString == "https://192.168.1.10:8006")
+        #expect(settings.armWebGUIURL?.absoluteString == "http://192.168.1.25:8080")
+        #expect(settings.handBrakeWebGUIURL?.absoluteString == "http://192.168.1.20:5800")
+        #expect(settings.offload.resolvedSSHSMBURL?.absoluteString == "smb://192.168.1.30/Backups")
+
+        // Explicit HandBrake Web GUI override wins over auto-derived port 5800
+        settings.handBrake.webGUIURL = "https://hb.homelab.local:5801"
+        #expect(settings.handBrakeWebGUIURL?.absoluteString == "https://hb.homelab.local:5801")
+    }
 }

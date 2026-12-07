@@ -47,6 +47,12 @@ public final class HUDViewModel {
     public var proxmoxSnapshot: ProxmoxSnapshot?
     public var proxmoxError: String?
     public var isRefreshingProxmox: Bool = false
+    /// Active selected node name in multi-node Proxmox clusters (or Demo Mode).
+    public var selectedProxmoxNode: String = ""
+    public var busyContainerVMIDs: Set<Int> = []
+    public var isRunningNodePowerAction: Bool = false
+    public var proxmoxActionMessage: String?
+    public var proxmoxActionIsError: Bool = false
 
     public var ripperSnapshot: RipperSnapshot?
     public var ripperError: String?
@@ -57,12 +63,22 @@ public final class HUDViewModel {
     public var isRefreshingHandBrake: Bool = false
 
     public var offloadState: OffloadRunState = .idle
+    public var backupQuickActionError: String?
+
+    // MARK: - Additional Shortcuts Favicon Cache
+
+    public var faviconImages: [UUID: NSImage] = [:]
+    private var loadingFaviconIDs: Set<UUID> = []
 
     // MARK: - Test Action Feedback
 
     public var isTestingProxmox: Bool = false
     public var proxmoxTestResultMessage: String?
     public var proxmoxTestSucceeded: Bool = false
+
+    public var isTestingARM: Bool = false
+    public var armTestResultMessage: String?
+    public var armTestSucceeded: Bool = false
 
     public var isTestingHandBrake: Bool = false
     public var handBrakeTestResultMessage: String?
@@ -89,6 +105,7 @@ public final class HUDViewModel {
     public var onLookAndFeelChanged: (() -> Void)?
     public var onRequestOpenWizard: (() -> Void)?
     public var onRequestOpenPopover: (() -> Void)?
+    public var onRequestOpenSettings: ((SettingsSection?) -> Void)?
 
     // MARK: - Services
 
@@ -99,9 +116,11 @@ public final class HUDViewModel {
     private let offloadService = RsyncOffloadService()
     private let notificationService = NotificationService()
     private let loginItemService = LoginItemService()
+    private let faviconService = FaviconService()
 
     private var pollingTask: Task<Void, Never>?
     private var offloadTask: Task<Void, Never>?
+    private var backupScheduleTask: Task<Void, Never>?
 
     public init(settingsStore: SettingsStore = SettingsStore()) {
         self.settingsStore = settingsStore
@@ -262,6 +281,205 @@ public final class HUDViewModel {
         onRequestOpenWizard?()
     }
 
+    public func openSettings(section: SettingsSection? = nil) {
+        settingsBannerMessage = nil
+        onRequestOpenSettings?(section)
+    }
+
+    // MARK: - Quick Shortcuts (Browser, Finder, SMB Mount & Favicons)
+
+    public func openURLInBrowser(_ url: URL) {
+        NSWorkspace.shared.open(url)
+    }
+
+    public func openProxmoxWebGUI() {
+        if let url = settings.proxmoxWebGUIURL {
+            openURLInBrowser(url)
+        }
+    }
+
+    public func openARMWebGUI() {
+        if let url = settings.armWebGUIURL {
+            openURLInBrowser(url)
+        }
+    }
+
+    public func openHandBrakeWebGUI() {
+        if let url = settings.handBrakeWebGUIURL {
+            openURLInBrowser(url)
+        }
+    }
+
+    public func openBackupSourceInFinder() {
+        backupQuickActionError = nil
+        let raw = settings.offload.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        let expanded = NSString(string: raw).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.open(url)
+        } else {
+            backupQuickActionError = "Source folder not found: \(raw)"
+        }
+    }
+
+    public func openBackupDestinationInFinder() {
+        backupQuickActionError = nil
+        switch settings.offload.targetType {
+        case .smb:
+            let raw = settings.offload.destinationTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return }
+            let expanded = NSString(string: raw).expandingTildeInPath
+            let url = URL(fileURLWithPath: expanded)
+            if FileManager.default.fileExists(atPath: url.path) {
+                NSWorkspace.shared.open(url)
+            } else {
+                backupQuickActionError = "SMB share not mounted at \(raw)"
+            }
+        case .ssh:
+            guard let smbURL = settings.offload.resolvedSSHSMBURL else {
+                backupQuickActionError = "Invalid SMB share URL: \(settings.offload.sshSMBShareURL)"
+                return
+            }
+            if !NSWorkspace.shared.open(smbURL) {
+                backupQuickActionError = "Could not open SMB share: \(smbURL.absoluteString)"
+            }
+        }
+    }
+
+    public func preloadShortcutFavicons() {
+        for shortcut in settings.additionalShortcuts where shortcut.iconKind == .favicon {
+            loadFaviconIfNeeded(for: shortcut)
+        }
+    }
+
+    public func loadFaviconIfNeeded(for shortcut: AdditionalShortcut, forceRefresh: Bool = false) {
+        guard shortcut.iconKind == .favicon, let url = shortcut.resolvedURL else { return }
+        if !forceRefresh && (faviconImages[shortcut.id] != nil || loadingFaviconIDs.contains(shortcut.id)) {
+            return
+        }
+        loadingFaviconIDs.insert(shortcut.id)
+        let id = shortcut.id
+        Task { [weak self] in
+            guard let self else { return }
+            let data = await self.faviconService.fetchFaviconData(for: url, forceRefresh: forceRefresh)
+            self.loadingFaviconIDs.remove(id)
+            if let data, let image = NSImage(data: data) {
+                self.faviconImages[id] = image
+            }
+        }
+    }
+
+    public func customImage(for shortcut: AdditionalShortcut) -> NSImage? {
+        let trimmed = shortcut.customImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let expanded = NSString(string: trimmed).expandingTildeInPath
+        return NSImage(contentsOfFile: expanded)
+    }
+
+    public func addShortcut(_ shortcut: AdditionalShortcut) {
+        guard settings.additionalShortcuts.count < AdditionalShortcut.maxCount else { return }
+        settings.additionalShortcuts.append(shortcut)
+        try? settingsStore.saveSettings(settings)
+        loadFaviconIfNeeded(for: shortcut)
+    }
+
+    public func updateShortcut(_ shortcut: AdditionalShortcut) {
+        guard let idx = settings.additionalShortcuts.firstIndex(where: { $0.id == shortcut.id }) else { return }
+        settings.additionalShortcuts[idx] = shortcut
+        faviconImages.removeValue(forKey: shortcut.id)
+        try? settingsStore.saveSettings(settings)
+        loadFaviconIfNeeded(for: shortcut, forceRefresh: true)
+    }
+
+    public func deleteShortcut(id: UUID) {
+        settings.additionalShortcuts.removeAll { $0.id == id }
+        faviconImages.removeValue(forKey: id)
+        try? settingsStore.saveSettings(settings)
+    }
+
+    // MARK: - Multi-Node Proxmox & Opt-In Power Actions
+
+    public func selectProxmoxNode(_ nodeName: String) {
+        selectedProxmoxNode = nodeName
+        settings.proxmoxNodeName = nodeName
+        proxmoxActionMessage = nil
+        try? settingsStore.saveSettings(settings)
+        Task { await refreshProxmox() }
+    }
+
+    public func runLXCAction(_ action: LXCPowerAction, container: LXCContainer) async {
+        guard settings.enableProxmoxLXCActions else { return }
+        guard !busyContainerVMIDs.contains(container.vmid) else { return }
+
+        if settings.demoModeEnabled {
+            proxmoxActionIsError = false
+            proxmoxActionMessage = "Demo: \(action.displayName) requested for \(container.displayName)"
+            return
+        }
+
+        let nodeName = proxmoxSnapshot?.nodeName ?? settings.proxmoxNodeName
+        guard !nodeName.isEmpty else { return }
+
+        busyContainerVMIDs.insert(container.vmid)
+        proxmoxActionMessage = nil
+        defer { busyContainerVMIDs.remove(container.vmid) }
+
+        let config = ProxmoxConnectionConfig(
+            hostURL: settings.proxmoxHostURL,
+            nodeName: nodeName,
+            tokenID: settings.proxmoxTokenID,
+            tokenSecret: proxmoxTokenSecret,
+            allowSelfSignedCerts: settings.allowSelfSignedCerts
+        )
+
+        do {
+            _ = try await proxmoxService.performLXCAction(action, vmid: container.vmid, nodeName: nodeName, config: config)
+            proxmoxActionIsError = false
+            proxmoxActionMessage = "\(action.displayName) sent to \(container.displayName)."
+            try? await Task.sleep(for: .seconds(1.5))
+            await refreshProxmox()
+        } catch {
+            proxmoxActionIsError = true
+            proxmoxActionMessage = "\(container.displayName) \(action.displayName.lowercased()) failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func runNodeAction(_ action: NodePowerAction) async {
+        guard settings.enableProxmoxNodeActions else { return }
+        guard !isRunningNodePowerAction else { return }
+
+        let nodeName = proxmoxSnapshot?.nodeName ?? settings.proxmoxNodeName
+        guard !nodeName.isEmpty else { return }
+
+        if settings.demoModeEnabled {
+            proxmoxActionIsError = false
+            proxmoxActionMessage = "Demo: \(action.displayName) requested for \(nodeName)"
+            return
+        }
+
+        isRunningNodePowerAction = true
+        proxmoxActionMessage = nil
+        defer { isRunningNodePowerAction = false }
+
+        let config = ProxmoxConnectionConfig(
+            hostURL: settings.proxmoxHostURL,
+            nodeName: nodeName,
+            tokenID: settings.proxmoxTokenID,
+            tokenSecret: proxmoxTokenSecret,
+            allowSelfSignedCerts: settings.allowSelfSignedCerts
+        )
+
+        do {
+            _ = try await proxmoxService.performNodeAction(action, nodeName: nodeName, config: config)
+            proxmoxActionIsError = false
+            proxmoxActionMessage = "\(action.displayName) command sent to \(nodeName)."
+        } catch {
+            proxmoxActionIsError = true
+            proxmoxActionMessage = "\(action.displayName) failed: \(error.localizedDescription)"
+        }
+    }
+
     // MARK: - Computed Menu Bar State
 
     public var menuBarSymbolName: String {
@@ -299,7 +517,35 @@ public final class HUDViewModel {
         Task {
             await notificationService.requestPermissionIfPossible()
         }
+        preloadShortcutFavicons()
         restartPollingLoop()
+        startBackupSchedulerLoop()
+    }
+
+    private func startBackupSchedulerLoop() {
+        backupScheduleTask?.cancel()
+        backupScheduleTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                if Task.isCancelled { break }
+                self.checkScheduledBackupIfDue()
+            }
+        }
+    }
+
+    private func checkScheduledBackupIfDue() {
+        guard settings.showBackupModule,
+              settings.offload.isConfigured,
+              settings.offload.schedule.isEnabled,
+              !offloadState.isRunning else {
+            return
+        }
+        let now = Date()
+        guard settings.offload.schedule.isDue(now: now) else { return }
+        settings.offload.schedule.lastScheduledRunAt = now
+        try? settingsStore.saveSettings(settings)
+        startOffload()
     }
 
     public func restartPollingLoop() {
@@ -467,6 +713,28 @@ public final class HUDViewModel {
         }
     }
 
+    public func testARMConnection() async {
+        syncARMEndpointToSettings()
+        isTestingARM = true
+        armTestResultMessage = nil
+        defer { isTestingARM = false }
+
+        do {
+            let summary = try await ripperService.testConnection(
+                mode: settings.ripperMode,
+                endpointURL: settings.ripperEndpointURL,
+                apiKey: ripperAPIKey,
+                allowSelfSignedCerts: settings.ripperAllowSelfSignedCerts,
+                logPath: settings.ripperLogPath
+            )
+            armTestSucceeded = true
+            armTestResultMessage = summary
+        } catch {
+            armTestSucceeded = false
+            armTestResultMessage = error.localizedDescription
+        }
+    }
+
     public func testHandBrakeConnection() async {
         syncHandBrakeHTTPEndpointToSettings()
         syncHandBrakeSSHEndpointToSettings()
@@ -584,50 +852,90 @@ public final class HUDViewModel {
         proxmoxError = nil
         ripperError = nil
 
-        proxmoxSnapshot = ProxmoxSnapshot(
-            nodeName: "pve-homelab",
-            cpuPercent: 31.4,
-            cpuCores: 16,
-            cpuModel: "AMD Ryzen 7 PRO 5750G",
-            memoryUsedBytes: 42_949_672_960,   // 40 GiB
-            memoryTotalBytes: 68_719_476_736,  // 64 GiB
-            uptimeSeconds: 1_942_800,          // ~22d 11h
-            loadAverage: ["1.42", "1.18", "0.95"],
-            pveVersion: "pve-manager/8.3.2",
-            containers: [
-                LXCContainer(vmid: 101, name: "jellyfin", status: "running", cpu: 0.14, cpus: 4, mem: 3_400_000_000, maxmem: 8_589_934_592, uptime: 1_940_000),
-                LXCContainer(vmid: 102, name: "nginx-proxy", status: "running", cpu: 0.02, cpus: 2, mem: 310_000_000, maxmem: 1_073_741_824, uptime: 1_940_000),
-                LXCContainer(vmid: 103, name: "portainer", status: "running", cpu: 0.03, cpus: 2, mem: 640_000_000, maxmem: 2_147_483_648, uptime: 1_210_000),
-                LXCContainer(vmid: 104, name: "pihole", status: "running", cpu: 0.01, cpus: 1, mem: 220_000_000, maxmem: 536_870_912, uptime: 1_940_000),
-                LXCContainer(vmid: 105, name: "staging-db", status: "stopped", cpu: 0.0, cpus: 2, mem: 0, maxmem: 4_294_967_296, uptime: 0)
-            ],
-            zfsPools: [
-                ZFSPoolStatus(
-                    name: "rpool",
-                    health: .online,
-                    sizeBytes: 1_000_000_000_000,
-                    allocBytes: 280_000_000_000,
-                    freeBytes: 720_000_000_000,
-                    fragmentationPercent: 8,
-                    scanSummary: "scrub repaired 0B in 00:18:42 with 0 errors"
-                ),
-                ZFSPoolStatus(
-                    name: "tank",
-                    health: .degraded,
-                    sizeBytes: 32_000_000_000_000,
-                    allocBytes: 19_800_000_000_000,
-                    freeBytes: 12_200_000_000_000,
-                    fragmentationPercent: 14,
-                    scanSummary: "resilver in progress since Fri Dec 4 01:12:04 — 64.2% done, 01:42:10 to go",
-                    isResilvering: true,
-                    resilverProgressPercent: 64.2,
-                    readErrors: 0,
-                    writeErrors: 0,
-                    checksumErrors: 2
-                )
-            ],
-            fetchedAt: Date()
-        )
+        let demoNodes = [
+            ProxmoxNodeSummary(node: "pve-01", status: "online", cpu: 0.314, maxcpu: 16, mem: 42_949_672_960, maxmem: 68_719_476_736, uptime: 1_942_800),
+            ProxmoxNodeSummary(node: "pve-02", status: "online", cpu: 0.142, maxcpu: 8, mem: 12_884_901_888, maxmem: 34_359_738_368, uptime: 812_400)
+        ]
+
+        let activeDemoNode = (selectedProxmoxNode == "pve-02" || settings.proxmoxNodeName == "pve-02") ? "pve-02" : "pve-01"
+
+        if activeDemoNode == "pve-02" {
+            proxmoxSnapshot = ProxmoxSnapshot(
+                nodeName: "pve-02",
+                availableNodes: demoNodes,
+                cpuPercent: 14.2,
+                cpuCores: 8,
+                cpuModel: "Intel Core i5-12400T",
+                memoryUsedBytes: 12_884_901_888,   // 12 GiB
+                memoryTotalBytes: 34_359_738_368,  // 32 GiB
+                uptimeSeconds: 812_400,            // ~9d 9h
+                loadAverage: ["0.38", "0.42", "0.35"],
+                pveVersion: "pve-manager/8.3.2",
+                containers: [
+                    LXCContainer(vmid: 201, name: "nginx-edge", status: "running", cpu: 0.02, cpus: 2, mem: 260_000_000, maxmem: 1_073_741_824, uptime: 810_000),
+                    LXCContainer(vmid: 202, name: "adguard", status: "running", cpu: 0.01, cpus: 1, mem: 180_000_000, maxmem: 536_870_912, uptime: 810_000),
+                    LXCContainer(vmid: 203, name: "uptime-kuma", status: "running", cpu: 0.01, cpus: 1, mem: 210_000_000, maxmem: 1_073_741_824, uptime: 420_000)
+                ],
+                zfsPools: [
+                    ZFSPoolStatus(
+                        name: "nvme-pool",
+                        health: .online,
+                        sizeBytes: 2_000_000_000_000,
+                        allocBytes: 640_000_000_000,
+                        freeBytes: 1_360_000_000_000,
+                        fragmentationPercent: 5,
+                        scanSummary: "scrub repaired 0B in 00:08:14 with 0 errors"
+                    )
+                ],
+                fetchedAt: Date()
+            )
+        } else {
+            proxmoxSnapshot = ProxmoxSnapshot(
+                nodeName: "pve-01",
+                availableNodes: demoNodes,
+                cpuPercent: 31.4,
+                cpuCores: 16,
+                cpuModel: "AMD Ryzen 7 PRO 5750G",
+                memoryUsedBytes: 42_949_672_960,   // 40 GiB
+                memoryTotalBytes: 68_719_476_736,  // 64 GiB
+                uptimeSeconds: 1_942_800,          // ~22d 11h
+                loadAverage: ["1.42", "1.18", "0.95"],
+                pveVersion: "pve-manager/8.3.2",
+                containers: [
+                    LXCContainer(vmid: 101, name: "jellyfin", status: "running", cpu: 0.14, cpus: 4, mem: 3_400_000_000, maxmem: 8_589_934_592, uptime: 1_940_000),
+                    LXCContainer(vmid: 102, name: "nginx-proxy", status: "running", cpu: 0.02, cpus: 2, mem: 310_000_000, maxmem: 1_073_741_824, uptime: 1_940_000),
+                    LXCContainer(vmid: 103, name: "portainer", status: "running", cpu: 0.03, cpus: 2, mem: 640_000_000, maxmem: 2_147_483_648, uptime: 1_210_000),
+                    LXCContainer(vmid: 104, name: "pihole", status: "running", cpu: 0.01, cpus: 1, mem: 220_000_000, maxmem: 536_870_912, uptime: 1_940_000),
+                    LXCContainer(vmid: 105, name: "staging-db", status: "stopped", cpu: 0.0, cpus: 2, mem: 0, maxmem: 4_294_967_296, uptime: 0)
+                ],
+                zfsPools: [
+                    ZFSPoolStatus(
+                        name: "rpool",
+                        health: .online,
+                        sizeBytes: 1_000_000_000_000,
+                        allocBytes: 280_000_000_000,
+                        freeBytes: 720_000_000_000,
+                        fragmentationPercent: 8,
+                        scanSummary: "scrub repaired 0B in 00:18:42 with 0 errors"
+                    ),
+                    ZFSPoolStatus(
+                        name: "tank",
+                        health: .degraded,
+                        sizeBytes: 32_000_000_000_000,
+                        allocBytes: 19_800_000_000_000,
+                        freeBytes: 12_200_000_000_000,
+                        fragmentationPercent: 14,
+                        scanSummary: "resilver in progress since Fri Dec 4 01:12:04 — 64.2% done, 01:42:10 to go",
+                        isResilvering: true,
+                        resilverProgressPercent: 64.2,
+                        readErrors: 0,
+                        writeErrors: 0,
+                        checksumErrors: 2
+                    )
+                ],
+                fetchedAt: Date()
+            )
+        }
 
         if settings.handBrake.enabled {
             ripperSnapshot = RipperSnapshot(

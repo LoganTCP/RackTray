@@ -50,6 +50,9 @@ public struct HandBrakeConfig: Codable, Sendable, Equatable {
     public var dockerContainerName: String
     /// Optional remote log file path on the SSH host. If blank, reads `docker logs --tail 200 <container>`.
     public var remoteLogPath: String
+    /// Optional explicit HandBrake Web GUI URL (e.g. `http://192.168.1.x:5800`).
+    /// When blank in SSH/Docker mode, defaults to `http://<ssh-host>:5800` (jlesage/handbrake standard port).
+    public var webGUIURL: String
 
     public var notifyOnCompletion: Bool
 
@@ -64,6 +67,7 @@ public struct HandBrakeConfig: Codable, Sendable, Equatable {
         sshIdentityFile: String = "",
         dockerContainerName: String = "handbrake",
         remoteLogPath: String = "",
+        webGUIURL: String = "",
         notifyOnCompletion: Bool = true
     ) {
         self.enabled = enabled
@@ -76,7 +80,47 @@ public struct HandBrakeConfig: Codable, Sendable, Equatable {
         self.sshIdentityFile = sshIdentityFile
         self.dockerContainerName = dockerContainerName
         self.remoteLogPath = remoteLogPath
+        self.webGUIURL = webGUIURL
         self.notifyOnCompletion = notifyOnCompletion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        self.mode = (try? c.decodeIfPresent(HandBrakeSourceMode.self, forKey: .mode)) ?? .sshDocker
+        self.endpointURL = (try? c.decodeIfPresent(String.self, forKey: .endpointURL)) ?? ""
+        self.allowSelfSignedCerts = (try? c.decodeIfPresent(Bool.self, forKey: .allowSelfSignedCerts)) ?? false
+        self.logPath = (try? c.decodeIfPresent(String.self, forKey: .logPath)) ?? ""
+        self.sshTarget = (try? c.decodeIfPresent(String.self, forKey: .sshTarget)) ?? ""
+        self.sshPort = (try? c.decodeIfPresent(Int.self, forKey: .sshPort)) ?? 22
+        self.sshIdentityFile = (try? c.decodeIfPresent(String.self, forKey: .sshIdentityFile)) ?? ""
+        self.dockerContainerName = (try? c.decodeIfPresent(String.self, forKey: .dockerContainerName)) ?? "handbrake"
+        self.remoteLogPath = (try? c.decodeIfPresent(String.self, forKey: .remoteLogPath)) ?? ""
+        self.webGUIURL = (try? c.decodeIfPresent(String.self, forKey: .webGUIURL)) ?? ""
+        self.notifyOnCompletion = (try? c.decodeIfPresent(Bool.self, forKey: .notifyOnCompletion)) ?? true
+    }
+
+    /// Resolves the browser URL for HandBrake's Web GUI (explicit override, or auto-derived `http://<host>:5800` for SSH/Docker).
+    public var resolvedWebGUIURL: URL? {
+        let explicit = webGUIURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty {
+            let normalized = explicit.contains("://") ? explicit : "http://\(explicit)"
+            return URL(string: normalized)
+        }
+        switch mode {
+        case .sshDocker:
+            let ssh = SSHTargetParts.parse(sshTarget)
+            let host = ssh.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !host.isEmpty else { return nil }
+            let formatted = (host.contains(":") && !(host.hasPrefix("[") && host.hasSuffix("]"))) ? "[\(host)]" : host
+            return URL(string: "http://\(formatted):5800")
+        case .httpEndpoint:
+            let parts = EndpointURLParts.parse(endpointURL, defaultScheme: .http, defaultPort: "5800", defaultPath: "")
+            let base = parts.composedURLString(includePath: false)
+            return base.isEmpty ? nil : URL(string: base)
+        case .logFile:
+            return nil
+        }
     }
 
     public var isConfigured: Bool {

@@ -43,12 +43,16 @@ public struct HandBrakeSSHInvocation: Sendable, Equatable {
 public actor HandBrakeMonitorService {
     private var trackedActiveJobs: [String: RipJob] = [:]
     private var notifiedCompletedIDs: Set<String> = []
+    /// Keeps freshly completed HandBrake jobs visible for 60 seconds before falling back to idle
+    /// (and avoids showing stale historical completions forever from old docker logs).
+    private var completedDisplayExpiry: [String: Date] = [:]
 
     public init() {}
 
     public func resetTracking() {
         trackedActiveJobs.removeAll()
         notifiedCompletedIDs.removeAll()
+        completedDisplayExpiry.removeAll()
     }
 
     public func poll(config: HandBrakeConfig, apiKey: String) async throws -> RipperPollResult {
@@ -83,9 +87,24 @@ public actor HandBrakeMonitorService {
             sourceDescription = invocation.sourceDescription
         }
 
-        let snapshot = RipperSnapshot(jobs: jobs, sourceDescription: sourceDescription, checkedAt: Date())
-        let completed = evaluateCompletions(from: jobs)
+        let now = Date()
+        let completed = evaluateCompletions(from: jobs, now: now)
+        let visibleJobs = filterDisplayJobs(jobs, now: now)
+        let snapshot = RipperSnapshot(jobs: visibleJobs, sourceDescription: sourceDescription, checkedAt: now)
         return RipperPollResult(snapshot: snapshot, newlyCompleted: completed)
+    }
+
+    private func filterDisplayJobs(_ jobs: [RipJob], now: Date) -> [RipJob] {
+        completedDisplayExpiry = completedDisplayExpiry.filter { $0.value > now }
+        return jobs.filter { job in
+            if job.stage == .completed {
+                if let expiry = completedDisplayExpiry[job.id], expiry > now {
+                    return true
+                }
+                return false
+            }
+            return true
+        }
     }
 
     public func testConnection(config: HandBrakeConfig, apiKey: String) async throws -> String {
@@ -109,10 +128,12 @@ public actor HandBrakeMonitorService {
             if job.stage.isActive {
                 nextActive[job.id] = job
                 notifiedCompletedIDs.remove(job.id)
+                completedDisplayExpiry.removeValue(forKey: job.id)
             } else if job.stage == .completed {
                 let wasPreviouslyActive = trackedActiveJobs[job.id] != nil
                 if wasPreviouslyActive && !notifiedCompletedIDs.contains(job.id) {
                     notifiedCompletedIDs.insert(job.id)
+                    completedDisplayExpiry[job.id] = now.addingTimeInterval(60)
                     events.append(CompletedRipEvent(
                         jobID: job.id,
                         title: job.title,
@@ -171,11 +192,11 @@ public actor HandBrakeMonitorService {
         let remoteCommand: String
         let label: String
         if !remoteLog.isEmpty {
-            remoteCommand = "tail -n 250 \(shellQuote(remoteLog))"
+            remoteCommand = "tail -n 500 \(shellQuote(remoteLog))"
             label = "\(shortHost(target)):\(URL(fileURLWithPath: remoteLog).lastPathComponent)"
         } else {
-            // Merge docker stderr & stdout (HandBrakeCLI prints progress to stderr/stdout depending on container)
-            remoteCommand = "docker logs --tail 250 \(shellQuote(container)) 2>&1"
+            // Merge docker stderr & stdout with generous 500-line tail headroom for long encodes
+            remoteCommand = "docker logs --tail 500 \(shellQuote(container)) 2>&1"
             label = "\(shortHost(target))/\(container)"
         }
 

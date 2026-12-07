@@ -23,7 +23,9 @@ public struct RipperSectionView: View {
                 unconfiguredSubtitle: viewModel.settings.handBrake.enabled
                     ? "Point to your ARM host endpoint or log file."
                     : "Set an ARM JSON endpoint or log file path to track rips.",
-                onSetupTap: { viewModel.activeTab = .settings }
+                webGUIHelp: "Open ARM Web GUI",
+                onOpenWebGUI: viewModel.settings.armWebGUIURL != nil ? { viewModel.openARMWebGUI() } : nil,
+                onSetupTap: { viewModel.openSettings(section: .media) }
             )
         }
     }
@@ -50,7 +52,9 @@ public struct HandBrakeSectionView: View {
                 idleMessage: "Encoder idle — queue empty",
                 unconfiguredTitle: "Configure HandBrake Server",
                 unconfiguredSubtitle: "Connect via SSH/Docker, HTTP endpoint, or log file.",
-                onSetupTap: { viewModel.activeTab = .settings }
+                webGUIHelp: "Open HandBrake Web GUI",
+                onOpenWebGUI: viewModel.settings.handBrakeWebGUIURL != nil ? { viewModel.openHandBrakeWebGUI() } : nil,
+                onSetupTap: { viewModel.openSettings(section: .media) }
             )
         }
     }
@@ -66,6 +70,8 @@ private struct MediaWorkerContentView: View {
     let idleMessage: String
     let unconfiguredTitle: String
     let unconfiguredSubtitle: String
+    let webGUIHelp: String
+    let onOpenWebGUI: (() -> Void)?
     let onSetupTap: () -> Void
 
     var body: some View {
@@ -86,6 +92,16 @@ private struct MediaWorkerContentView: View {
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                }
+
+                if let onOpenWebGUI {
+                    Button(action: onOpenWebGUI) {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(webGUIHelp)
                 }
             }
 

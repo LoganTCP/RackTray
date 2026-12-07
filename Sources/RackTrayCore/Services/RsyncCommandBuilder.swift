@@ -61,9 +61,12 @@ public enum RsyncCommandBuilder {
         guard !rawDest.isEmpty else { throw RsyncConfigError.missingDestination }
 
         let expandedSource = NSString(string: rawSource).expandingTildeInPath
-        let expandedDest = config.targetType == .smb
-            ? NSString(string: rawDest).expandingTildeInPath
-            : rawDest
+        let expandedDest: String
+        if config.targetType == .smb {
+            expandedDest = NSString(string: rawDest).expandingTildeInPath
+        } else {
+            expandedDest = Self.escapeRemoteSSHDestination(rawDest)
+        }
 
         let binary = config.rsyncBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "/usr/bin/rsync"
@@ -95,12 +98,12 @@ public enum RsyncCommandBuilder {
         let safeExtras = sanitizeArguments(extraArguments)
         args.append(contentsOf: safeExtras)
 
-        // Configure SSH transport if non-default port or explicit identity key is set
+        // Configure SSH transport (always include BatchMode=yes so auth failures report clearly instead of hanging)
         if config.targetType == .ssh {
             let port = config.sshPort
             let identity = NSString(string: config.sshIdentityFile.trimmingCharacters(in: .whitespacesAndNewlines))
                 .expandingTildeInPath
-            var sshParts: [String] = ["ssh"]
+            var sshParts: [String] = ["ssh", "-o", "BatchMode=yes"]
             if port > 0 && port != 22 {
                 sshParts.append("-p")
                 sshParts.append(String(port))
@@ -113,10 +116,8 @@ public enum RsyncCommandBuilder {
                     sshParts.append(identity)
                 }
             }
-            if sshParts.count > 1 {
-                args.append("-e")
-                args.append(sshParts.joined(separator: " "))
-            }
+            args.append("-e")
+            args.append(sshParts.joined(separator: " "))
         }
 
         // Apply trailing slash semantics cleanly when syncing folder contents
@@ -131,6 +132,52 @@ public enum RsyncCommandBuilder {
         args.append(expandedDest)
 
         return RsyncInvocation(executablePath: binary, arguments: args)
+    }
+
+    /// Escapes the remote path component of an rsync SSH destination (`user@host:/path with spaces/`)
+    /// so the remote shell invoked by macOS `openrsync` (which lacks `--protect-args`) does not split
+    /// paths containing spaces or shell metacharacters.
+    public static func escapeRemoteSSHDestination(_ raw: String) -> String {
+        let hostPrefix: String
+        let pathPart: String
+
+        if let bracketColon = raw.range(of: "]:") {
+            hostPrefix = String(raw[..<bracketColon.upperBound]) // includes `]:`
+            pathPart = String(raw[bracketColon.upperBound...])
+        } else if let colonIdx = raw.firstIndex(of: ":") {
+            let afterColon = raw.index(after: colonIdx)
+            hostPrefix = String(raw[..<afterColon]) // includes `:`
+            pathPart = String(raw[afterColon...])
+        } else {
+            return raw
+        }
+
+        guard !pathPart.isEmpty else { return raw }
+
+        // If already wrapped in matching single or double quotes, keep as-is
+        if (pathPart.hasPrefix("'") && pathPart.hasSuffix("'") && pathPart.count >= 2) ||
+           (pathPart.hasPrefix("\"") && pathPart.hasSuffix("\"") && pathPart.count >= 2) {
+            return raw
+        }
+
+        // Only quote when the remote path contains spaces or shell-sensitive characters
+        let shellSensitive = CharacterSet(charactersIn: " \t()[]{}&;|$`*?<>!#'\"")
+        guard pathPart.rangeOfCharacter(from: shellSensitive) != nil else {
+            return raw
+        }
+
+        // Normalize manual `\ ` escapes before single-quoting so backslashes don't become literal inside quotes
+        let unescaped = pathPart.replacingOccurrences(of: "\\ ", with: " ")
+
+        // Preserve leading `~/` tilde expansion outside single quotes if present
+        if unescaped.hasPrefix("~/") {
+            let remainder = String(unescaped.dropFirst(2))
+            let quoted = "'" + remainder.replacingOccurrences(of: "'", with: "'\\''") + "'"
+            return "\(hostPrefix)~/\(quoted)"
+        }
+
+        let quoted = "'" + unescaped.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return "\(hostPrefix)\(quoted)"
     }
 
     public static func sanitizeArguments(_ args: [String]) -> [String] {

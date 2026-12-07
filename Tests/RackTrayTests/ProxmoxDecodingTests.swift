@@ -125,4 +125,13 @@ struct ProxmoxDecodingTests {
         )
         #expect(header == "PVEAPIToken=root@pam!racktray=secret-uuid-1234")
     }
+
+    @Test("Builds Proxmox LXC and Node power action paths and request bodies")
+    func buildsPowerActionPathsAndBodies() {
+        #expect(ProxmoxService.lxcPowerActionPath(node: "pve-01", vmid: 101, action: .start) == "/api2/json/nodes/pve-01/lxc/101/status/start")
+        #expect(ProxmoxService.lxcPowerActionPath(node: "pve-01", vmid: 101, action: .stop) == "/api2/json/nodes/pve-01/lxc/101/status/stop")
+        #expect(ProxmoxService.lxcPowerActionPath(node: "pve-01", vmid: 101, action: .reboot) == "/api2/json/nodes/pve-01/lxc/101/status/reboot")
+        #expect(ProxmoxService.nodePowerActionBody(action: .reboot) == "command=reboot")
+        #expect(ProxmoxService.nodePowerActionBody(action: .shutdown) == "command=shutdown")
+    }
 }

@@ -11,10 +11,11 @@ A native macOS Tahoe-style menu bar application built with **Swift 6** and **Swi
 ---
 
 ## Features
-- **Proxmox VE Node Status:** Live CPU & RAM gauges, watched LXC container status pills (**Jellyfin**, **Nginx**, **Portainer**, customizable + expandable all-container view), and ZFS pool health with active resilver/scrub progress and vdev error reporting. Supports host-scoped self-signed TLS certificates.
-- **ARM & Separate HandBrake Monitoring:** Monitor a combined ARM/HandBrake host **or** split your pipeline—for example, ARM on a Raspberry Pi plus a dedicated HandBrake Docker container (`jlesage/handbrake`) on Proxmox via **SSH / Docker**, **HTTP Endpoint**, or **Log File**—with independent native macOS completion notifications.
-- **One-Way Folder Backup (`rsync`):** One-click `rsync -avh --progress` backup to an SSH or mounted SMB target (strictly **without `--delete`**) with live per-file progress, throughput, ETA, cancellation, and a collapsible log drawer.
-- **Customizable & Resizable HUD:** Show or hide individual modules in Settings, pick from **6 built-in themes + Custom color scheme** (with optional per-element hex overrides in `config.json`), choose from **9 menu bar icons**, switch Light/Dark/System appearance, drag the corner grip to resize the popover, or run the **First-Time Setup Wizard** anytime.
+- **Proxmox VE Multi-Node Status & Controls:** Switch across cluster nodes, monitor live CPU & RAM gauges, watched LXC container status pills (**Jellyfin**, **Nginx**, **Portainer**, customizable + expandable all-container view), and ZFS pool health with active resilver/scrub progress and vdev error reporting. Includes one-click Web GUI access, opt-in **LXC Start / Stop / Restart** (`VM.PowerMgmt`) and **Node Shutdown / Restart** (`Sys.PowerMgmt`) controls, and host-scoped self-signed TLS support.
+- **ARM & Separate HandBrake Monitoring:** Monitor a combined ARM/HandBrake host **or** split your pipeline—for example, ARM on a Raspberry Pi plus a dedicated HandBrake Docker container (`jlesage/handbrake`) on Proxmox via **SSH / Docker**, **HTTP Endpoint**, or **Log File**—with live encode progress, Test Connection buttons, quick Web GUI shortcuts, 60-second completed-job auto-clear, and independent native macOS completion notifications.
+- **One-Way & Scheduled Folder Backup (`rsync`):** One-click or automatic scheduled (hourly/daily/weekly) `rsync -avh --progress` backups to SSH or mounted SMB targets (strictly **without `--delete`**) with full support for paths containing spaces, live per-file progress, throughput, ETA, cancellation, collapsible log drawer, and quick Finder / SMB mount shortcuts.
+- **Quick Shortcuts Bar:** Pin up to **10** glass icon tiles at the top of the HUD to launch your favorite homelab dashboards and web apps in your default browser, with automatic website favicons, built-in SF Symbol icons, or custom images.
+- **Dedicated Native macOS Settings Window:** Standard macOS window with sidebar navigation, instant **Settings Search**, inline per-module show/hide switches, **About** page (also under **Help → About RackTray**), **6 built-in themes + Custom color scheme**, **9 menu bar icons**, Light/Dark/System appearance, and a **First-Time Setup Wizard**.
 - **Built-In Desktop Glass Widget:** Pin a translucent Small, Medium, or Large Tahoe Glass widget directly to your desktop wallpaper (or float above windows) for real-time Proxmox, LXC, ZFS, and media stats—no paid Apple Developer account required.
 - **Update-Safe Config & Keychain Storage:** Non-sensitive preferences persist in `~/Library/Application Support/RackTray/config.json` (surviving app updates and reinstalls), while API secrets stay securely in **macOS Keychain**. Includes a built-in **Start at Login** checkbox and **Demo Mode** toggle.
 
@@ -70,8 +71,8 @@ swift test
 To compile an optimized Universal (`arm64` + `x86_64`) `RackTray.app` with its custom icon and drag-and-drop `.dmg` installer:
 
 ```bash
-./scripts/bundle-app.sh 1.3.0
-open dist/RackTray-v1.3.0-macos-universal.dmg
+./scripts/bundle-app.sh 1.4.0
+open dist/RackTray-v1.4.0-macos-universal.dmg
 ```
 
 ---

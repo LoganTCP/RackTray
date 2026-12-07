@@ -37,12 +37,15 @@ public actor RipperMonitorService {
     /// Tracks active jobs seen in prior polls so we detect active -> completed (or active -> removed) transitions once.
     private var trackedActiveJobs: [String: RipJob] = [:]
     private var notifiedCompletedIDs: Set<String> = []
+    /// Keeps freshly completed jobs visible briefly (60s) before falling back to idle.
+    private var completedDisplayExpiry: [String: Date] = [:]
 
     public init() {}
 
     public func resetTracking() {
         trackedActiveJobs.removeAll()
         notifiedCompletedIDs.removeAll()
+        completedDisplayExpiry.removeAll()
     }
 
     public func poll(
@@ -76,9 +79,47 @@ public actor RipperMonitorService {
             sourceDescription = URL(fileURLWithPath: expanded).lastPathComponent
         }
 
-        let snapshot = RipperSnapshot(jobs: jobs, sourceDescription: sourceDescription, checkedAt: Date())
-        let completed = evaluateCompletions(from: jobs)
+        let now = Date()
+        let completed = evaluateCompletions(from: jobs, now: now)
+        let visibleJobs = filterDisplayJobs(jobs, now: now)
+        let snapshot = RipperSnapshot(jobs: visibleJobs, sourceDescription: sourceDescription, checkedAt: now)
         return RipperPollResult(snapshot: snapshot, newlyCompleted: completed)
+    }
+
+    public func testConnection(
+        mode: RipperSourceMode,
+        endpointURL: String,
+        apiKey: String,
+        allowSelfSignedCerts: Bool,
+        logPath: String
+    ) async throws -> String {
+        let start = ContinuousClock.now
+        let result = try await poll(
+            mode: mode,
+            endpointURL: endpointURL,
+            apiKey: apiKey,
+            allowSelfSignedCerts: allowSelfSignedCerts,
+            logPath: logPath
+        )
+        let elapsed = start.duration(to: .now)
+        let ms = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+        if let job = result.snapshot.primaryJob {
+            return "Connected to \(result.snapshot.sourceDescription) (\(ms) ms) · \(job.stage.displayLabel): \(job.title)"
+        }
+        return "Connected to \(result.snapshot.sourceDescription) (\(ms) ms) · Idle (drive waiting)"
+    }
+
+    private func filterDisplayJobs(_ jobs: [RipJob], now: Date) -> [RipJob] {
+        completedDisplayExpiry = completedDisplayExpiry.filter { $0.value > now }
+        return jobs.filter { job in
+            if job.stage == .completed {
+                if let expiry = completedDisplayExpiry[job.id], expiry > now {
+                    return true
+                }
+                return false
+            }
+            return true
+        }
     }
 
     /// Evaluates state transitions against prior active jobs. Exposed for deterministic unit testing.
@@ -91,10 +132,12 @@ public actor RipperMonitorService {
             if job.stage.isActive {
                 nextActive[job.id] = job
                 notifiedCompletedIDs.remove(job.id)
+                completedDisplayExpiry.removeValue(forKey: job.id)
             } else if job.stage == .completed {
                 let wasPreviouslyActive = trackedActiveJobs[job.id] != nil
                 if wasPreviouslyActive && !notifiedCompletedIDs.contains(job.id) {
                     notifiedCompletedIDs.insert(job.id)
+                    completedDisplayExpiry[job.id] = now.addingTimeInterval(60)
                     events.append(CompletedRipEvent(
                         jobID: job.id,
                         title: job.title,

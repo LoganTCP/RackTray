@@ -122,10 +122,12 @@ public actor RsyncOffloadService {
                     : "Destination already up to date")
             onEvent(.completed(summary: summaryLine, filesCount: finalProgress.filesTransferredCount))
         } else {
-            let errText = stderrBox.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let message = errText.isEmpty
-                ? "rsync exited with status \(exitStatus)"
-                : errText.components(separatedBy: .newlines).first ?? errText
+            let errLines = stderrBox.text
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let stdoutFallback = finalProgress.recentLines.last(where: { !$0.isEmpty })
+            let message = errLines.first ?? stdoutFallback ?? "rsync exited with status \(exitStatus)"
             onEvent(.failed(message))
         }
     }

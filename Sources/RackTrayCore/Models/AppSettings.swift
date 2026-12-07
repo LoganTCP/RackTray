@@ -63,6 +63,14 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var proxmoxTokenID: String
     public var allowSelfSignedCerts: Bool
     public var watchedContainersCSV: String
+    /// Opt-in LXC Start/Stop/Restart actions (requires VM.PowerMgmt)
+    public var enableProxmoxLXCActions: Bool
+    /// Opt-in Node Shutdown/Restart actions (requires Sys.PowerMgmt)
+    public var enableProxmoxNodeActions: Bool
+
+    // Additional Shortcuts Bar (top of HUD, up to 10 browser links)
+    public var enableAdditionalShortcuts: Bool
+    public var additionalShortcuts: [AdditionalShortcut]
 
     // Disc Ripper Monitor (ARM / Combined)
     public var ripperMode: RipperSourceMode
@@ -105,6 +113,10 @@ public struct AppSettings: Codable, Sendable, Equatable {
         proxmoxTokenID: String = "",
         allowSelfSignedCerts: Bool = true,
         watchedContainersCSV: String = "Jellyfin, Nginx, Portainer",
+        enableProxmoxLXCActions: Bool = false,
+        enableProxmoxNodeActions: Bool = false,
+        enableAdditionalShortcuts: Bool = true,
+        additionalShortcuts: [AdditionalShortcut] = [AdditionalShortcut.defaultGitHubShortcut()],
         ripperMode: RipperSourceMode = .httpEndpoint,
         ripperEndpointURL: String = "",
         ripperLogPath: String = "",
@@ -133,6 +145,10 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.proxmoxTokenID = proxmoxTokenID
         self.allowSelfSignedCerts = allowSelfSignedCerts
         self.watchedContainersCSV = watchedContainersCSV
+        self.enableProxmoxLXCActions = enableProxmoxLXCActions
+        self.enableProxmoxNodeActions = enableProxmoxNodeActions
+        self.enableAdditionalShortcuts = enableAdditionalShortcuts
+        self.additionalShortcuts = Array(additionalShortcuts.prefix(AdditionalShortcut.maxCount))
         self.ripperMode = ripperMode
         self.ripperEndpointURL = ripperEndpointURL
         self.ripperLogPath = ripperLogPath
@@ -167,6 +183,14 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.proxmoxTokenID = (try? c.decodeIfPresent(String.self, forKey: .proxmoxTokenID)) ?? ""
         self.allowSelfSignedCerts = (try? c.decodeIfPresent(Bool.self, forKey: .allowSelfSignedCerts)) ?? true
         self.watchedContainersCSV = (try? c.decodeIfPresent(String.self, forKey: .watchedContainersCSV)) ?? "Jellyfin, Nginx, Portainer"
+        self.enableProxmoxLXCActions = (try? c.decodeIfPresent(Bool.self, forKey: .enableProxmoxLXCActions)) ?? false
+        self.enableProxmoxNodeActions = (try? c.decodeIfPresent(Bool.self, forKey: .enableProxmoxNodeActions)) ?? false
+        self.enableAdditionalShortcuts = (try? c.decodeIfPresent(Bool.self, forKey: .enableAdditionalShortcuts)) ?? true
+        if let decodedShortcuts = try? c.decodeIfPresent([AdditionalShortcut].self, forKey: .additionalShortcuts) {
+            self.additionalShortcuts = Array(decodedShortcuts.prefix(AdditionalShortcut.maxCount))
+        } else {
+            self.additionalShortcuts = [AdditionalShortcut.defaultGitHubShortcut()]
+        }
         self.ripperMode = (try? c.decodeIfPresent(RipperSourceMode.self, forKey: .ripperMode)) ?? .httpEndpoint
         self.ripperEndpointURL = (try? c.decodeIfPresent(String.self, forKey: .ripperEndpointURL)) ?? ""
         self.ripperLogPath = (try? c.decodeIfPresent(String.self, forKey: .ripperLogPath)) ?? ""
@@ -221,5 +245,25 @@ public struct AppSettings: Codable, Sendable, Equatable {
 
     public var hasAnyVisibleModule: Bool {
         showProxmoxModule || showRipperModule || (showHandBrakeModule && handBrake.enabled) || showBackupModule
+    }
+
+    public var proxmoxWebGUIURL: URL? {
+        let trimmed = proxmoxHostURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        return URL(string: normalized)
+    }
+
+    public var armWebGUIURL: URL? {
+        guard ripperMode == .httpEndpoint else { return nil }
+        let trimmed = ripperEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = EndpointURLParts.parse(trimmed, defaultScheme: .http, defaultPort: "8080", defaultPath: "")
+        let base = parts.composedURLString(includePath: false)
+        return base.isEmpty ? nil : URL(string: base)
+    }
+
+    public var handBrakeWebGUIURL: URL? {
+        handBrake.resolvedWebGUIURL
     }
 }

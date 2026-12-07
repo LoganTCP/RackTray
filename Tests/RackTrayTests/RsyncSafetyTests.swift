@@ -104,4 +104,66 @@ struct RsyncSafetyTests {
         #expect(fm.fileExists(atPath: destDir.appendingPathComponent("song.txt").path))
         #expect(fm.fileExists(atPath: preservedDestFile.path))
     }
+
+    @Test("Safely escapes SSH remote paths and SMB URLs containing spaces (and syncs folders with spaces)")
+    func handlesPathsWithSpaces() async throws {
+        // SSH remote paths with spaces get single-quoted for the remote shell (openrsync lacks --protect-args)
+        #expect(
+            RsyncCommandBuilder.escapeRemoteSSHDestination("root@192.168.1.5:/spiderman/root/MacBook Air 2022/")
+                == "root@192.168.1.5:'/spiderman/root/MacBook Air 2022/'"
+        )
+        #expect(
+            RsyncCommandBuilder.escapeRemoteSSHDestination("root@192.168.1.5:~/My Backups (2026)/")
+                == "root@192.168.1.5:~/'My Backups (2026)/'"
+        )
+        // Already-escaped `\ ` is normalized cleanly without literal backslashes
+        #expect(
+            RsyncCommandBuilder.escapeRemoteSSHDestination("root@192.168.1.5:/mnt/MacBook\\ Air\\ 2022/")
+                == "root@192.168.1.5:'/mnt/MacBook Air 2022/'"
+        )
+
+        // SMB share URLs with spaces percent-encode cleanly instead of returning nil
+        var smbConfig = OffloadConfig(
+            sourcePath: "~/Documents/Zen Backups",
+            targetType: .ssh,
+            destinationTarget: "root@192.168.1.5:/mnt/MacBook Air 2022/",
+            sshMountSMBEnabled: true,
+            sshSMBShareURL: "smb://192.168.1.5/spiderman/MacBook Air 2022"
+        )
+        #expect(smbConfig.resolvedSSHSMBURL?.absoluteString == "smb://192.168.1.5/spiderman/MacBook%20Air%202022")
+
+        // Real local rsync with spaces in both source & destination directory names
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("racktray-spaces-\(UUID().uuidString)")
+        let sourceDir = tempRoot.appendingPathComponent("Zen Backups")
+        let destDir = tempRoot.appendingPathComponent("MacBook Air 2022")
+        try fm.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        try "hello spaces".write(to: sourceDir.appendingPathComponent("My File.txt"), atomically: true, encoding: .utf8)
+
+        smbConfig.targetType = .smb
+        smbConfig.sourcePath = sourceDir.path
+        smbConfig.destinationTarget = destDir.path + "/"
+
+        let service = RsyncOffloadService()
+        final class OutcomeBox: @unchecked Sendable {
+            var completed = false
+            var failedMessage: String?
+        }
+        let outcome = OutcomeBox()
+
+        await service.runOffload(config: smbConfig) { event in
+            switch event {
+            case .completed: outcome.completed = true
+            case .failed(let msg): outcome.failedMessage = msg
+            default: break
+            }
+        }
+
+        #expect(outcome.failedMessage == nil)
+        #expect(outcome.completed == true)
+        #expect(fm.fileExists(atPath: destDir.appendingPathComponent("My File.txt").path))
+    }
 }

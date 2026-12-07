@@ -536,6 +536,32 @@ public struct SetupWizardView: View {
                         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await viewModel.testARMConnection() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if viewModel.isTestingARM {
+                                ProgressView().controlSize(.mini).scaleEffect(0.75)
+                            } else {
+                                Image(systemName: "opticaldisc")
+                            }
+                            Text("Test ARM")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(viewModel.isTestingARM)
+
+                    if let msg = viewModel.armTestResultMessage {
+                        Text(msg)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(viewModel.armTestSucceeded ? .green : .red)
+                            .lineLimit(2)
+                    }
+                }
             }
         }
     }
@@ -820,6 +846,23 @@ public struct SetupWizardView: View {
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
                     }
+
+                    Toggle("Mount & open companion SMB share in Finder", isOn: $viewModel.settings.offload.sshMountSMBEnabled)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .toggleStyle(.checkbox)
+
+                    if viewModel.settings.offload.sshMountSMBEnabled {
+                        wizardField(
+                            "SMB Share URL",
+                            info: ("SMB Share Link", "smb://192.168.1.x/Backups", "Adds an Open SMB shortcut on the Folder Backup card that mounts this share and opens it in Finder."),
+                            required: true
+                        ) {
+                            TextField("smb://192.168.1.x/Backups", text: $viewModel.settings.offload.sshSMBShareURL)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                        }
+                    }
                 } else {
                     wizardField(
                         "Mounted SMB Destination Folder",
@@ -1090,6 +1133,9 @@ public struct SetupWizardView: View {
             case .ssh:
                 if isBlank(viewModel.backupSSHEndpoint.host) { missing.append("IP / Hostname") }
                 if isBlank(viewModel.backupSSHEndpoint.remotePath) { missing.append("Remote Folder Path") }
+                if viewModel.settings.offload.sshMountSMBEnabled && isBlank(viewModel.settings.offload.sshSMBShareURL) {
+                    missing.append("SMB Share URL")
+                }
             case .smb:
                 if isBlank(viewModel.settings.offload.destinationTarget) { missing.append("Mounted SMB Destination") }
             }

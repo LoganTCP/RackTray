@@ -14,16 +14,188 @@ public enum OffloadTargetType: String, Codable, Sendable, CaseIterable, Identifi
     }
 }
 
+public enum BackupScheduleFrequency: String, Codable, Sendable, CaseIterable, Identifiable {
+    case disabled
+    case hourly
+    case daily
+    case weekly
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .disabled: return "Off"
+        case .hourly: return "Hourly"
+        case .daily: return "Daily"
+        case .weekly: return "Weekly"
+        }
+    }
+}
+
+public struct BackupScheduleConfig: Codable, Sendable, Equatable {
+    public var frequency: BackupScheduleFrequency
+    /// 0...23 (used for daily & weekly)
+    public var hour: Int
+    /// 0...59 (used for hourly, daily & weekly)
+    public var minute: Int
+    /// 1 = Sunday ... 7 = Saturday (used for weekly)
+    public var weekday: Int
+    public var lastScheduledRunAt: Date?
+
+    public init(
+        frequency: BackupScheduleFrequency = .disabled,
+        hour: Int = 2,
+        minute: Int = 0,
+        weekday: Int = 1,
+        lastScheduledRunAt: Date? = nil
+    ) {
+        self.frequency = frequency
+        self.hour = min(max(hour, 0), 23)
+        self.minute = min(max(minute, 0), 59)
+        self.weekday = min(max(weekday, 1), 7)
+        self.lastScheduledRunAt = lastScheduledRunAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.frequency = (try? c.decodeIfPresent(BackupScheduleFrequency.self, forKey: .frequency)) ?? .disabled
+        let rawHour = (try? c.decodeIfPresent(Int.self, forKey: .hour)) ?? 2
+        let rawMinute = (try? c.decodeIfPresent(Int.self, forKey: .minute)) ?? 0
+        let rawWeekday = (try? c.decodeIfPresent(Int.self, forKey: .weekday)) ?? 1
+        self.hour = min(max(rawHour, 0), 23)
+        self.minute = min(max(rawMinute, 0), 59)
+        self.weekday = min(max(rawWeekday, 1), 7)
+        self.lastScheduledRunAt = try? c.decodeIfPresent(Date.self, forKey: .lastScheduledRunAt)
+    }
+
+    public var isEnabled: Bool {
+        frequency != .disabled
+    }
+
+    public static let weekdayNames: [(value: Int, short: String, full: String)] = [
+        (1, "Sun", "Sunday"),
+        (2, "Mon", "Monday"),
+        (3, "Tue", "Tuesday"),
+        (4, "Wed", "Wednesday"),
+        (5, "Thu", "Thursday"),
+        (6, "Fri", "Friday"),
+        (7, "Sat", "Saturday")
+    ]
+
+    public var summaryText: String {
+        let timeStr = formattedTime
+        switch frequency {
+        case .disabled:
+            return "Manual only"
+        case .hourly:
+            return String(format: "Hourly at :%02d", minute)
+        case .daily:
+            return "Daily at \(timeStr)"
+        case .weekly:
+            let day = Self.weekdayNames.first(where: { $0.value == weekday })?.short ?? "Sun"
+            return "Weekly · \(day) \(timeStr)"
+        }
+    }
+
+    private var formattedTime: String {
+        let period = hour >= 12 ? "PM" : "AM"
+        let displayHour = hour % 12 == 0 ? 12 : hour % 12
+        return String(format: "%d:%02d %@", displayHour, minute, period)
+    }
+
+    /// Returns the most recent scheduled trigger time at or before `now`.
+    public func mostRecentScheduledDate(atOrBefore now: Date, calendar: Calendar = .current) -> Date? {
+        guard frequency != .disabled else { return nil }
+        var comps = DateComponents()
+        comps.second = 0
+        switch frequency {
+        case .disabled:
+            return nil
+        case .hourly:
+            comps.minute = minute
+        case .daily:
+            comps.hour = hour
+            comps.minute = minute
+        case .weekly:
+            comps.weekday = weekday
+            comps.hour = hour
+            comps.minute = minute
+        }
+        // Check if `now` itself matches down to the minute, otherwise search backward
+        let nowMinute = calendar.date(bySetting: .second, value: 0, of: now) ?? now
+        if calendar.date(nowMinute, matchesComponents: comps) {
+            return nowMinute
+        }
+        return calendar.nextDate(
+            after: now,
+            matching: comps,
+            matchingPolicy: .nextTimePreservingSmallerComponents,
+            repeatedTimePolicy: .first,
+            direction: .backward
+        )
+    }
+
+    /// Returns the next upcoming scheduled trigger time strictly after `now`.
+    public func nextRunDate(after now: Date, calendar: Calendar = .current) -> Date? {
+        guard frequency != .disabled else { return nil }
+        var comps = DateComponents()
+        comps.second = 0
+        switch frequency {
+        case .disabled:
+            return nil
+        case .hourly:
+            comps.minute = minute
+        case .daily:
+            comps.hour = hour
+            comps.minute = minute
+        case .weekly:
+            comps.weekday = weekday
+            comps.hour = hour
+            comps.minute = minute
+        }
+        return calendar.nextDate(
+            after: now,
+            matching: comps,
+            matchingPolicy: .nextTimePreservingSmallerComponents,
+            repeatedTimePolicy: .first,
+            direction: .forward
+        )
+    }
+
+    /// Returns true if the current scheduled window (`mostRecentScheduledDate`) is within the last 5 minutes
+    /// and has not already executed (`lastScheduledRunAt`).
+    public func isDue(now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        guard let slot = mostRecentScheduledDate(atOrBefore: now, calendar: calendar) else {
+            return false
+        }
+        let elapsed = now.timeIntervalSince(slot)
+        // Fire within a 5-minute grace window of the scheduled slot so waking/polling doesn't miss it,
+        // while avoiding unexpected catch-up runs hours later when launching the Mac.
+        guard elapsed >= 0 && elapsed < 300 else {
+            return false
+        }
+        if let lastRun = lastScheduledRunAt, lastRun >= slot {
+            return false
+        }
+        return true
+    }
+}
+
 public struct OffloadConfig: Codable, Sendable, Equatable {
     public var sourcePath: String
     public var targetType: OffloadTargetType
-    /// For SSH: e.g. "user@192.168.1.20:/mnt/tank/music/"
-    /// For SMB: e.g. "/Volumes/Media/Music/"
+    /// For SSH: e.g. "user@192.168.1.x:/mnt/backups/"
+    /// For SMB: e.g. "/Volumes/Backups/Folder/"
     public var destinationTarget: String
     public var sshPort: Int
     public var sshIdentityFile: String
     public var rsyncBinaryPath: String
     public var preserveTrailingSlash: Bool
+    /// Optional for SSH mode: allows mounting & opening a companion SMB share in Finder.
+    public var sshMountSMBEnabled: Bool
+    public var sshSMBShareURL: String
+    /// Recurring automatic backup schedule (disabled by default).
+    public var schedule: BackupScheduleConfig
 
     public init(
         sourcePath: String = "",
@@ -32,7 +204,10 @@ public struct OffloadConfig: Codable, Sendable, Equatable {
         sshPort: Int = 22,
         sshIdentityFile: String = "",
         rsyncBinaryPath: String = "/usr/bin/rsync",
-        preserveTrailingSlash: Bool = true
+        preserveTrailingSlash: Bool = true,
+        sshMountSMBEnabled: Bool = false,
+        sshSMBShareURL: String = "",
+        schedule: BackupScheduleConfig = BackupScheduleConfig()
     ) {
         self.sourcePath = sourcePath
         self.targetType = targetType
@@ -41,11 +216,45 @@ public struct OffloadConfig: Codable, Sendable, Equatable {
         self.sshIdentityFile = sshIdentityFile
         self.rsyncBinaryPath = rsyncBinaryPath
         self.preserveTrailingSlash = preserveTrailingSlash
+        self.sshMountSMBEnabled = sshMountSMBEnabled
+        self.sshSMBShareURL = sshSMBShareURL
+        self.schedule = schedule
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sourcePath = (try? c.decodeIfPresent(String.self, forKey: .sourcePath)) ?? ""
+        self.targetType = (try? c.decodeIfPresent(OffloadTargetType.self, forKey: .targetType)) ?? .ssh
+        self.destinationTarget = (try? c.decodeIfPresent(String.self, forKey: .destinationTarget)) ?? ""
+        self.sshPort = (try? c.decodeIfPresent(Int.self, forKey: .sshPort)) ?? 22
+        self.sshIdentityFile = (try? c.decodeIfPresent(String.self, forKey: .sshIdentityFile)) ?? ""
+        self.rsyncBinaryPath = (try? c.decodeIfPresent(String.self, forKey: .rsyncBinaryPath)) ?? "/usr/bin/rsync"
+        self.preserveTrailingSlash = (try? c.decodeIfPresent(Bool.self, forKey: .preserveTrailingSlash)) ?? true
+        self.sshMountSMBEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .sshMountSMBEnabled)) ?? false
+        self.sshSMBShareURL = (try? c.decodeIfPresent(String.self, forKey: .sshSMBShareURL)) ?? ""
+        self.schedule = (try? c.decodeIfPresent(BackupScheduleConfig.self, forKey: .schedule)) ?? BackupScheduleConfig()
     }
 
     public var isConfigured: Bool {
         !sourcePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !destinationTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var resolvedSSHSMBURL: URL? {
+        guard targetType == .ssh, sshMountSMBEnabled else { return nil }
+        let trimmed = sshSMBShareURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = trimmed.contains("://") ? trimmed : "smb://\(trimmed)"
+        if let direct = URL(string: normalized) {
+            return direct
+        }
+        // Percent-encode spaces and non-ASCII characters in share paths (e.g. "smb://192.168.1.5/Backups/MacBook Air 2022")
+        let decoded = normalized.removingPercentEncoding ?? normalized
+        if let encoded = decoded.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed),
+           let url = URL(string: encoded) {
+            return url
+        }
+        return nil
     }
 }
 

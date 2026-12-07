@@ -73,24 +73,66 @@ public actor ProxmoxService {
         let session = Self.makeSession(host: baseURL.host, allowSelfSigned: config.allowSelfSignedCerts)
         defer { session.finishTasksAndInvalidate() }
 
+        // Always query /api2/json/nodes to populate multi-node cluster switcher (and auto-discover if nodeName is blank)
+        let nodesList: [ProxmoxNodeSummary]
+        if let nodesEnvelope: ProxmoxEnvelope<[ProxmoxNodeSummary]> = try? await request(
+            session: session,
+            baseURL: baseURL,
+            path: "/api2/json/nodes",
+            authHeader: authHeader
+        ) {
+            nodesList = nodesEnvelope.data.sorted {
+                $0.node.localizedCaseInsensitiveCompare($1.node) == .orderedAscending
+            }
+        } else {
+            nodesList = []
+        }
+
         let targetNode: String
         let trimmedNode = config.nodeName.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedNode.isEmpty {
-            let nodesEnvelope: ProxmoxEnvelope<[ProxmoxNodeSummary]> = try await request(
-                session: session,
-                baseURL: baseURL,
-                path: "/api2/json/nodes",
-                authHeader: authHeader
-            )
-            guard let preferred = nodesEnvelope.data.first(where: { $0.status?.lowercased() == "online" })
-                    ?? nodesEnvelope.data.first else {
-                throw ProxmoxError.noNodesFound
+            guard let preferred = nodesList.first(where: { $0.status?.lowercased() == "online" })
+                    ?? nodesList.first else {
+                // Re-run unswallowed to surface auth/network error accurately
+                let nodesEnvelope: ProxmoxEnvelope<[ProxmoxNodeSummary]> = try await request(
+                    session: session,
+                    baseURL: baseURL,
+                    path: "/api2/json/nodes",
+                    authHeader: authHeader
+                )
+                guard let fallback = nodesEnvelope.data.first else {
+                    throw ProxmoxError.noNodesFound
+                }
+                targetNode = fallback.node
+                return try await fetchNodeSnapshot(
+                    session: session,
+                    baseURL: baseURL,
+                    authHeader: authHeader,
+                    targetNode: targetNode,
+                    availableNodes: nodesEnvelope.data
+                )
             }
             targetNode = preferred.node
         } else {
             targetNode = trimmedNode
         }
 
+        return try await fetchNodeSnapshot(
+            session: session,
+            baseURL: baseURL,
+            authHeader: authHeader,
+            targetNode: targetNode,
+            availableNodes: nodesList
+        )
+    }
+
+    private func fetchNodeSnapshot(
+        session: URLSession,
+        baseURL: URL,
+        authHeader: String,
+        targetNode: String,
+        availableNodes: [ProxmoxNodeSummary]
+    ) async throws -> ProxmoxSnapshot {
         let encodedNode = targetNode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? targetNode
 
         async let statusEnvelope: ProxmoxEnvelope<ProxmoxNodeStatusPayload> = request(
@@ -121,8 +163,13 @@ public actor ProxmoxService {
             return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
         }
 
+        let resolvedNodes = availableNodes.isEmpty
+            ? [ProxmoxNodeSummary(node: targetNode, status: "online")]
+            : availableNodes
+
         return ProxmoxSnapshot(
             nodeName: targetNode,
+            availableNodes: resolvedNodes,
             cpuPercent: status.cpuPercent,
             cpuCores: status.cpuinfo?.cpus ?? status.cpuinfo?.cores ?? 0,
             cpuModel: status.cpuinfo?.model,
@@ -135,6 +182,68 @@ public actor ProxmoxService {
             zfsPools: zfsPools,
             fetchedAt: Date()
         )
+    }
+
+    /// Executes an opt-in LXC container power action (requires `VM.PowerMgmt` on the API token).
+    public func performLXCAction(
+        _ action: LXCPowerAction,
+        vmid: Int,
+        nodeName: String,
+        config: ProxmoxConnectionConfig
+    ) async throws -> String {
+        let baseURL = try Self.normalizeBaseURL(config.hostURL)
+        let authHeader = try Self.buildAuthorizationHeader(
+            tokenID: config.tokenID,
+            tokenSecret: config.tokenSecret
+        )
+        let session = Self.makeSession(host: baseURL.host, allowSelfSigned: config.allowSelfSignedCerts)
+        defer { session.finishTasksAndInvalidate() }
+
+        let encodedNode = nodeName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? nodeName
+        let path = Self.lxcPowerActionPath(node: encodedNode, vmid: vmid, action: action)
+        let envelope: ProxmoxEnvelope<String?> = try await postRequest(
+            session: session,
+            baseURL: baseURL,
+            path: path,
+            authHeader: authHeader,
+            formBody: nil
+        )
+        return envelope.data ?? "OK"
+    }
+
+    /// Executes an opt-in Proxmox node power action (requires `Sys.PowerMgmt` on the API token).
+    public func performNodeAction(
+        _ action: NodePowerAction,
+        nodeName: String,
+        config: ProxmoxConnectionConfig
+    ) async throws -> String {
+        let baseURL = try Self.normalizeBaseURL(config.hostURL)
+        let authHeader = try Self.buildAuthorizationHeader(
+            tokenID: config.tokenID,
+            tokenSecret: config.tokenSecret
+        )
+        let session = Self.makeSession(host: baseURL.host, allowSelfSigned: config.allowSelfSignedCerts)
+        defer { session.finishTasksAndInvalidate() }
+
+        let encodedNode = nodeName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? nodeName
+        let path = "/api2/json/nodes/\(encodedNode)/status"
+        let body = Self.nodePowerActionBody(action: action)
+        let envelope: ProxmoxEnvelope<String?> = try await postRequest(
+            session: session,
+            baseURL: baseURL,
+            path: path,
+            authHeader: authHeader,
+            formBody: body
+        )
+        return envelope.data ?? "OK"
+    }
+
+    public static func lxcPowerActionPath(node: String, vmid: Int, action: LXCPowerAction) -> String {
+        "/api2/json/nodes/\(node)/lxc/\(vmid)/status/\(action.rawValue)"
+    }
+
+    public static func nodePowerActionBody(action: NodePowerAction) -> String {
+        "command=\(action.rawValue)"
     }
 
     public func testConnection(config: ProxmoxConnectionConfig) async throws -> ProxmoxConnectionTestResult {
@@ -284,6 +393,48 @@ public actor ProxmoxService {
         urlRequest.timeoutInterval = 12
         urlRequest.setValue(authHeader, forHTTPHeaderField: "Authorization")
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let (data, response) = try await session.data(for: urlRequest)
+        guard let http = response as? HTTPURLResponse else {
+            throw ProxmoxError.httpError(statusCode: -1, body: "Non-HTTP response")
+        }
+
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw ProxmoxError.unauthorized
+        }
+
+        guard (200...299).contains(http.statusCode) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw ProxmoxError.httpError(statusCode: http.statusCode, body: body)
+        }
+
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw ProxmoxError.decodingFailed(error.localizedDescription)
+        }
+    }
+
+    private func postRequest<T: Decodable & Sendable>(
+        session: URLSession,
+        baseURL: URL,
+        path: String,
+        authHeader: String,
+        formBody: String?
+    ) async throws -> T {
+        guard let url = URL(string: path, relativeTo: baseURL) else {
+            throw ProxmoxError.invalidHostURL(baseURL.absoluteString + path)
+        }
+
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = "POST"
+        urlRequest.timeoutInterval = 15
+        urlRequest.setValue(authHeader, forHTTPHeaderField: "Authorization")
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let formBody, let bodyData = formBody.data(using: .utf8) {
+            urlRequest.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            urlRequest.httpBody = bodyData
+        }
 
         let (data, response) = try await session.data(for: urlRequest)
         guard let http = response as? HTTPURLResponse else {

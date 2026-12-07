@@ -19,12 +19,55 @@ public struct OffloadSectionView: View {
                     Text("Folder Backup")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
+
+                    if viewModel.settings.offload.schedule.isEnabled {
+                        HStack(spacing: 3) {
+                            Image(systemName: "clock.arrow.2.circlepath")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text(viewModel.settings.offload.schedule.summaryText)
+                                .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(.primary.opacity(0.07), in: Capsule())
+                        .help("Automatic scheduled backup")
+                    }
+
                     Text("One-Way · No --delete")
                         .font(.system(size: 9, weight: .semibold, design: .rounded))
                         .foregroundStyle(accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(accent.opacity(0.14), in: Capsule())
+
+                    if viewModel.settings.offload.isConfigured {
+                        Button {
+                            viewModel.openBackupSourceInFinder()
+                        } label: {
+                            Image(systemName: "folder")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open Local Source Folder in Finder")
+
+                        if canOpenDestinationInFinder {
+                            Button {
+                                viewModel.openBackupDestinationInFinder()
+                            } label: {
+                                Image(systemName: viewModel.settings.offload.targetType == .smb ? "externaldrive.fill" : "externaldrive.badge.wifi")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(
+                                viewModel.settings.offload.targetType == .smb
+                                    ? "Open SMB Destination Share in Finder"
+                                    : "Mount & Open Companion SMB Share in Finder"
+                            )
+                        }
+                    }
                 }
 
                 if viewModel.settings.offload.isConfigured {
@@ -36,30 +79,51 @@ public struct OffloadSectionView: View {
         }
     }
 
+    private var canOpenDestinationInFinder: Bool {
+        switch viewModel.settings.offload.targetType {
+        case .smb:
+            return !viewModel.settings.offload.destinationTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .ssh:
+            return viewModel.settings.offload.resolvedSSHSMBURL != nil
+        }
+    }
+
     private var configuredContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(shortPath(viewModel.settings.offload.sourcePath))
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.head)
+                VStack(alignment: .leading, spacing: 3) {
+                    Button {
+                        viewModel.openBackupSourceInFinder()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text(shortPath(viewModel.settings.offload.sourcePath))
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Click to open local source folder in Finder")
 
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
-                        Text(viewModel.settings.offload.targetType.displayName.uppercased())
-                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
-                        Text(shortPath(viewModel.settings.offload.destinationTarget))
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                    if canOpenDestinationInFinder {
+                        Button {
+                            viewModel.openBackupDestinationInFinder()
+                        } label: {
+                            destinationPathLabel
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(
+                            viewModel.settings.offload.targetType == .smb
+                                ? "Click to open SMB share in Finder"
+                                : "Click to mount & open companion SMB share in Finder"
+                        )
+                    } else {
+                        destinationPathLabel
                     }
                 }
 
@@ -87,7 +151,39 @@ public struct OffloadSectionView: View {
                 }
             }
 
+            if let quickError = viewModel.backupQuickActionError {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                    Text(quickError)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                    Spacer()
+                }
+            }
+
             stateView
+        }
+    }
+
+    private var destinationPathLabel: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "arrow.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.secondary)
+            Text(viewModel.settings.offload.targetType.displayName.uppercased())
+                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+            Text(shortPath(viewModel.settings.offload.destinationTarget))
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 
@@ -229,7 +325,7 @@ public struct OffloadSectionView: View {
             }
             Spacer()
             Button("Setup") {
-                viewModel.activeTab = .settings
+                viewModel.openSettings(section: .backup)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)

@@ -252,10 +252,58 @@ public struct ZFSPoolStatus: Sendable, Equatable, Identifiable {
     }
 }
 
+// MARK: - Power Action Enums (Opt-In)
+
+public enum LXCPowerAction: String, Sendable, CaseIterable, Identifiable {
+    case start
+    case stop
+    case reboot
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .start: return "Start"
+        case .stop: return "Stop"
+        case .reboot: return "Restart"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .start: return "play.fill"
+        case .stop: return "stop.fill"
+        case .reboot: return "arrow.clockwise"
+        }
+    }
+}
+
+public enum NodePowerAction: String, Sendable, CaseIterable, Identifiable {
+    case reboot
+    case shutdown
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .reboot: return "Restart Node"
+        case .shutdown: return "Shutdown Node"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .reboot: return "arrow.clockwise"
+        case .shutdown: return "power"
+        }
+    }
+}
+
 // MARK: - Aggregated Snapshot
 
 public struct ProxmoxSnapshot: Sendable, Equatable {
     public let nodeName: String
+    public let availableNodes: [ProxmoxNodeSummary]
     public let cpuPercent: Double
     public let cpuCores: Int
     public let cpuModel: String?
@@ -279,6 +327,7 @@ public struct ProxmoxSnapshot: Sendable, Equatable {
 
     public init(
         nodeName: String,
+        availableNodes: [ProxmoxNodeSummary] = [],
         cpuPercent: Double,
         cpuCores: Int,
         cpuModel: String? = nil,
@@ -292,6 +341,7 @@ public struct ProxmoxSnapshot: Sendable, Equatable {
         fetchedAt: Date = Date()
     ) {
         self.nodeName = nodeName
+        self.availableNodes = availableNodes
         self.cpuPercent = cpuPercent
         self.cpuCores = cpuCores
         self.cpuModel = cpuModel

@@ -1,3 +1,4 @@
+import AppKit
 import RackTrayCore
 import SwiftUI
 
@@ -12,6 +13,30 @@ public struct ProxmoxSectionView: View {
         GlassCard(tint: viewModel.themePalette.cardTint) {
             VStack(alignment: .leading, spacing: 10) {
                 header
+
+                if let actionMessage = viewModel.proxmoxActionMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: viewModel.proxmoxActionIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(viewModel.proxmoxActionIsError ? .red : .green)
+                        Text(actionMessage)
+                            .font(.system(size: 10))
+                            .foregroundStyle(viewModel.proxmoxActionIsError ? .red : .primary)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                        Button {
+                            viewModel.proxmoxActionMessage = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background((viewModel.proxmoxActionIsError ? Color.red : Color.green).opacity(0.11), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
 
                 if let snapshot = viewModel.proxmoxSnapshot {
                     metricsRow(snapshot)
@@ -31,8 +56,38 @@ public struct ProxmoxSectionView: View {
             Image(systemName: "server.rack")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(viewModel.themePalette.proxmoxAccent)
-            Text(viewModel.proxmoxSnapshot?.nodeName ?? "Proxmox VE")
-                .font(.system(size: 12.5, weight: .semibold))
+
+            if let snapshot = viewModel.proxmoxSnapshot, snapshot.availableNodes.count > 1 {
+                Menu {
+                    ForEach(snapshot.availableNodes) { node in
+                        Button {
+                            viewModel.selectProxmoxNode(node.node)
+                        } label: {
+                            HStack {
+                                Text(node.node)
+                                if node.node == snapshot.nodeName {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(snapshot.nodeName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Switch Proxmox cluster node")
+            } else {
+                Text(viewModel.proxmoxSnapshot?.nodeName ?? "Proxmox VE")
+                    .font(.system(size: 12.5, weight: .semibold))
+            }
+
             if viewModel.settings.demoModeEnabled {
                 Text("DEMO")
                     .font(.system(size: 9, weight: .bold, design: .rounded))
@@ -41,8 +96,10 @@ public struct ProxmoxSectionView: View {
                     .padding(.vertical, 1.5)
                     .background(.purple.opacity(0.16), in: Capsule())
             }
+
             Spacer()
-            if viewModel.isRefreshingProxmox {
+
+            if viewModel.isRefreshingProxmox || viewModel.isRunningNodePowerAction {
                 ProgressView()
                     .controlSize(.mini)
                     .scaleEffect(0.8)
@@ -51,6 +108,59 @@ public struct ProxmoxSectionView: View {
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
+
+            if viewModel.settings.enableProxmoxNodeActions, let snapshot = viewModel.proxmoxSnapshot {
+                Menu {
+                    Button {
+                        confirmAndRunNodeAction(.reboot, nodeName: snapshot.nodeName)
+                    } label: {
+                        Label("Restart \(snapshot.nodeName)…", systemImage: "arrow.clockwise")
+                    }
+                    Button(role: .destructive) {
+                        confirmAndRunNodeAction(.shutdown, nodeName: snapshot.nodeName)
+                    } label: {
+                        Label("Shutdown \(snapshot.nodeName)…", systemImage: "power")
+                    }
+                } label: {
+                    Image(systemName: "power")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Node Power Actions")
+            }
+
+            if viewModel.settings.proxmoxWebGUIURL != nil {
+                Button {
+                    viewModel.openProxmoxWebGUI()
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Open Proxmox Web GUI")
+            }
+        }
+    }
+
+    private func confirmAndRunNodeAction(_ action: NodePowerAction, nodeName: String) {
+        viewModel.onModalPickerStateChange?(true)
+        defer { viewModel.onModalPickerStateChange?(false) }
+
+        let alert = NSAlert()
+        alert.alertStyle = action == .shutdown ? .critical : .warning
+        alert.messageText = "\(action.displayName) \"\(nodeName)\"?"
+        alert.informativeText = action == .shutdown
+            ? "This will gracefully shut down Proxmox node \(nodeName) and stop all running VMs and LXC containers."
+            : "This will reboot Proxmox node \(nodeName) and temporarily interrupt all running VMs and LXC containers."
+        alert.addButton(withTitle: action.displayName)
+        alert.addButton(withTitle: "Cancel")
+
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            Task { await viewModel.runNodeAction(action) }
         }
     }
 
@@ -123,6 +233,10 @@ public struct ProxmoxSectionView: View {
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                             }
+
+                            if viewModel.settings.enableProxmoxLXCActions {
+                                lxcActionMenu(for: ct)
+                            }
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
@@ -143,15 +257,63 @@ public struct ProxmoxSectionView: View {
         }
     }
 
+    @ViewBuilder
+    private func lxcActionMenu(for ct: LXCContainer) -> some View {
+        if viewModel.busyContainerVMIDs.contains(ct.vmid) {
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.65)
+                .frame(width: 16, height: 16)
+        } else {
+            Menu {
+                if !ct.isRunning {
+                    Button {
+                        Task { await viewModel.runLXCAction(.start, container: ct) }
+                    } label: {
+                        Label("Start", systemImage: "play.fill")
+                    }
+                } else {
+                    Button {
+                        Task { await viewModel.runLXCAction(.reboot, container: ct) }
+                    } label: {
+                        Label("Restart", systemImage: "arrow.clockwise")
+                    }
+                    Button(role: .destructive) {
+                        Task { await viewModel.runLXCAction(.stop, container: ct) }
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Container Actions")
+        }
+    }
+
+    @ViewBuilder
     private func watchedContainerPill(_ item: WatchedLXCMatch) -> some View {
         let isRunning = item.container?.isRunning == true
         let isMissing = item.container == nil
         let tint: Color = isMissing ? .secondary : (isRunning ? .green : .red)
+        let isBusy = item.container.map { viewModel.busyContainerVMIDs.contains($0.vmid) } ?? false
+        let actionsEnabled = viewModel.settings.enableProxmoxLXCActions && item.container != nil
 
-        return HStack(spacing: 5) {
-            Circle()
-                .fill(tint)
-                .frame(width: 6, height: 6)
+        let pillContent = HStack(spacing: 5) {
+            if isBusy {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.55)
+                    .frame(width: 8, height: 8)
+            } else {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 6, height: 6)
+            }
             Text(item.container?.displayName ?? item.queryName)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(isMissing ? .secondary : .primary)
@@ -161,6 +323,10 @@ public struct ProxmoxSectionView: View {
                 Text("—")
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
+            } else if actionsEnabled {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.secondary.opacity(0.75))
             }
         }
         .padding(.horizontal, 8)
@@ -170,6 +336,44 @@ public struct ProxmoxSectionView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(tint.opacity(0.22), lineWidth: 0.6)
         )
+
+        if actionsEnabled, let ct = item.container {
+            // Keep the styled status pill underneath and overlay a transparent Menu hit target
+            // so AppKit's borderlessButton Menu style never strips the green/red pill styling.
+            pillContent
+                .overlay {
+                    Menu {
+                        if !ct.isRunning {
+                            Button {
+                                Task { await viewModel.runLXCAction(.start, container: ct) }
+                            } label: {
+                                Label("Start \(ct.displayName)", systemImage: "play.fill")
+                            }
+                        } else {
+                            Button {
+                                Task { await viewModel.runLXCAction(.reboot, container: ct) }
+                            } label: {
+                                Label("Restart \(ct.displayName)", systemImage: "arrow.clockwise")
+                            }
+                            Button(role: .destructive) {
+                                Task { await viewModel.runLXCAction(.stop, container: ct) }
+                            } label: {
+                                Label("Stop \(ct.displayName)", systemImage: "stop.fill")
+                            }
+                        }
+                    } label: {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.001))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                }
+                .help("Click for LXC actions")
+        } else {
+            pillContent
+        }
     }
 
     @ViewBuilder
@@ -301,7 +505,7 @@ public struct ProxmoxSectionView: View {
             }
             Spacer()
             Button("Configure") {
-                viewModel.activeTab = .settings
+                viewModel.openSettings(section: .proxmox)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)

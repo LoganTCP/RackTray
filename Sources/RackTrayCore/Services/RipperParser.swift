@@ -108,8 +108,11 @@ public enum RipperParser {
         var latestDetail: String?
         var stage: RipStage = .idle
 
+        // Matches standard HandBrakeCLI (`Encoding: task 1 of 1, 64.25 % (...)`),
+        // jlesage/docker-handbrake (`[autovideoconverter] Encoding /watch/Movie.mkv: task 1 of 1, 61.42 % (...)`,
+        // including filenames containing colons), and bare `task 1 of 1, 61.42 % (...)` lines.
         let handbrakeRegex = try? NSRegularExpression(
-            pattern: #"Encoding:\s*task\s+\d+\s+of\s+\d+,\s*(\d+(?:\.\d+)?)\s*%(?:\s*\((?:(\d+(?:\.\d+)?)\s*fps)?(?:.*?ETA\s+([0-9hms:]+))?\))?"#,
+            pattern: #"(?:Encoding(?:\s+(.+?))?:\s*(?:Encoding:\s*)?)?task\s+\d+\s+of\s+\d+,\s*(\d+(?:\.\d+)?)\s*%(?:\s*\((?:(\d+(?:\.\d+)?)\s*fps)?(?:.*?ETA\s+([0-9hms:]+))?\))?"#,
             options: [.caseInsensitive]
         )
         let titleRegex = try? NSRegularExpression(
@@ -171,18 +174,27 @@ public enum RipperParser {
                 }
             }
 
-            // HandBrake encoding progress line
+            // HandBrake encoding progress line (HandBrakeCLI & jlesage/docker-handbrake autovideoconverter)
             if let match = handbrakeRegex?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-               let pctRange = Range(match.range(at: 1), in: line),
+               let pctRange = Range(match.range(at: 2), in: line),
                let pct = Double(line[pctRange]) {
+                if match.range(at: 1).location != NSNotFound,
+                   let videoRange = Range(match.range(at: 1), in: line) {
+                    let videoPath = String(line[videoRange])
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "'\" ").union(.whitespacesAndNewlines))
+                    let base = URL(fileURLWithPath: videoPath).deletingPathExtension().lastPathComponent
+                    if !base.isEmpty {
+                        detectedTitle = base
+                    }
+                }
                 stage = .transcoding
                 latestProgress = min(max(pct, 0), 100)
-                if match.range(at: 2).location != NSNotFound,
-                   let fpsRange = Range(match.range(at: 2), in: line) {
+                if match.range(at: 3).location != NSNotFound,
+                   let fpsRange = Range(match.range(at: 3), in: line) {
                     latestFPS = Double(line[fpsRange])
                 }
-                if match.range(at: 3).location != NSNotFound,
-                   let etaRange = Range(match.range(at: 3), in: line) {
+                if match.range(at: 4).location != NSNotFound,
+                   let etaRange = Range(match.range(at: 4), in: line) {
                     latestETA = String(line[etaRange])
                 }
                 latestDetail = line

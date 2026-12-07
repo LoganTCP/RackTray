@@ -127,13 +127,43 @@ struct RipperParserTests {
         #expect(dockerInvocation.arguments.contains("-p"))
         #expect(dockerInvocation.arguments.contains("2222"))
         #expect(dockerInvocation.arguments.contains("root@192.168.1.10"))
-        #expect(dockerInvocation.arguments.last == "docker logs --tail 250 'handbrake' 2>&1")
+        #expect(dockerInvocation.arguments.last == "docker logs --tail 500 'handbrake' 2>&1")
         #expect(dockerInvocation.sourceDescription == "192.168.1.10/handbrake")
 
         var remoteLogConfig = dockerConfig
         remoteLogConfig.remoteLogPath = "/mnt/appdata/handbrake/log/hb/conversion.log"
         let logInvocation = try HandBrakeMonitorService.buildSSHInvocation(config: remoteLogConfig)
-        #expect(logInvocation.arguments.last == "tail -n 250 '/mnt/appdata/handbrake/log/hb/conversion.log'")
+        #expect(logInvocation.arguments.last == "tail -n 500 '/mnt/appdata/handbrake/log/hb/conversion.log'")
         #expect(logInvocation.sourceDescription == "192.168.1.10:conversion.log")
+    }
+
+    @Test("Issue #1: Parses jlesage/handbrake autovideoconverter 'Encoding <file>: task' progress and survives log rollover")
+    func parsesJlesageAutoVideoConverterProgressAndRollover() {
+        // Real jlesage/docker-handbrake format after Starting conversion scrolled past the tail window
+        let rolledOverLog = """
+        [xvnc] Connections: accepted: 127.0.0.1::48120
+        [autovideoconverter] Encoding /watch/Open Season- Scared Silly (2015).mkv: task 1 of 1, 10.40 % (90.05 fps, avg 90.13 fps, ETA 00h20m15s)
+        [autovideoconverter] Encoding /watch/Open Season- Scared Silly (2015).mkv: task 1 of 1, 61.42 % (128.25 fps, avg 85.06 fps, ETA 00h09m27s)
+        """
+
+        let jobs = RipperParser.parseLogContent(rolledOverLog, sourcePath: "hb-ssh:pve/handbrake")
+        #expect(jobs.count == 1)
+        #expect(jobs[0].title == "Open Season- Scared Silly (2015)")
+        #expect(jobs[0].stage == .transcoding)
+        #expect(jobs[0].progressPercent == 61.42)
+        #expect(jobs[0].fps == 128.25)
+        #expect(jobs[0].eta == "00h09m27s")
+
+        // Verify filenames containing colons also parse cleanly
+        let colonFilenameLog = """
+        [autovideoconverter] Encoding /watch/Dune: Part Two (2024).mkv: task 1 of 1, 48.10 % (95.40 fps, avg 91.20 fps, ETA 00h14m05s)
+        """
+        let colonJobs = RipperParser.parseLogContent(colonFilenameLog, sourcePath: "hb-ssh:pve/handbrake")
+        #expect(colonJobs.count == 1)
+        #expect(colonJobs[0].title == "Dune: Part Two (2024)")
+        #expect(colonJobs[0].stage == .transcoding)
+        #expect(colonJobs[0].progressPercent == 48.10)
+        #expect(colonJobs[0].fps == 95.40)
+        #expect(colonJobs[0].eta == "00h14m05s")
     }
 }

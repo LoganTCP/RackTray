@@ -18,12 +18,7 @@ public struct PopoverRootView: View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 10) {
                 topBar
-
-                if viewModel.activeTab == .dashboard {
-                    dashboardContent
-                } else {
-                    SettingsView(viewModel: viewModel)
-                }
+                dashboardContent
             }
             .padding(12)
             .padding(.bottom, 8)
@@ -36,9 +31,12 @@ public struct PopoverRootView: View {
 
     @ViewBuilder
     private var dashboardContent: some View {
-        if viewModel.settings.hasAnyVisibleModule {
+        if viewModel.settings.enableAdditionalShortcuts || viewModel.settings.hasAnyVisibleModule {
             ScrollView {
                 VStack(spacing: 10) {
+                    if viewModel.settings.enableAdditionalShortcuts {
+                        ShortcutsSectionView(viewModel: viewModel)
+                    }
                     if viewModel.settings.showProxmoxModule {
                         ProxmoxSectionView(viewModel: viewModel)
                     }
@@ -66,13 +64,13 @@ public struct PopoverRootView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("All modules are hidden")
                             .font(.system(size: 12, weight: .semibold))
-                        Text("Enable Proxmox, Disc Ripper, or Folder Backup in Settings.")
+                        Text("Enable Proxmox, Disc Ripper, Folder Backup, or Shortcuts in Settings.")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("Settings") {
-                        viewModel.activeTab = .settings
+                        viewModel.openSettings(section: .proxmox)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -102,39 +100,34 @@ public struct PopoverRootView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("RackTray")
                     .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                Text(viewModel.activeTab == .dashboard ? "Homelab & Media Pipeline HUD" : "Preferences & Credentials")
+                Text("Homelab & Media Pipeline HUD")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
 
             Spacer()
 
-            if viewModel.activeTab == .dashboard {
-                Button {
-                    Task { await viewModel.refreshAll() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .frame(width: 26, height: 26)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Refresh Now")
-            }
-
             Button {
-                withAnimation(.snappy(duration: 0.22)) {
-                    viewModel.settingsBannerMessage = nil
-                    viewModel.activeTab = (viewModel.activeTab == .dashboard) ? .settings : .dashboard
-                }
+                Task { await viewModel.refreshAll() }
             } label: {
-                Image(systemName: viewModel.activeTab == .dashboard ? "gearshape.fill" : "chevron.left")
+                Image(systemName: "arrow.clockwise")
                     .font(.system(size: 11.5, weight: .semibold))
                     .frame(width: 26, height: 26)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .help(viewModel.activeTab == .dashboard ? "Open Settings" : "Back to HUD")
+            .help("Refresh Now")
+
+            Button {
+                viewModel.openSettings()
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Open Settings Window")
         }
         .padding(.bottom, 2)
     }
