@@ -113,11 +113,18 @@ public struct DesktopWidgetView: View {
             widgetHeader(compact: true)
 
             if let snapshot = viewModel.proxmoxSnapshot {
-                HStack(spacing: 12) {
-                    compactRing(label: "CPU", percent: snapshot.cpuPercent, tint: palette.cpuRing)
-                    compactRing(label: "RAM", percent: snapshot.memoryPercent, tint: palette.ramRing)
+                OfflineModuleOverlay(
+                    isOffline: viewModel.isProxmoxOffline,
+                    errorMessage: nil,
+                    lastUpdated: snapshot.fetchedAt,
+                    onRetry: nil
+                ) {
+                    HStack(spacing: 12) {
+                        compactRing(label: "CPU", percent: snapshot.cpuPercent, tint: palette.cpuRing)
+                        compactRing(label: "RAM", percent: snapshot.memoryPercent, tint: palette.ramRing)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
 
                 Spacer(minLength: 0)
 
@@ -126,6 +133,10 @@ public struct DesktopWidgetView: View {
                 } else {
                     smallFooterStatus(snapshot)
                 }
+            } else if viewModel.isProxmoxOffline {
+                Spacer(minLength: 0)
+                offlineWidgetNotice(compact: true)
+                Spacer(minLength: 0)
             } else {
                 Spacer(minLength: 0)
                 unconfiguredNotice(compact: true)
@@ -139,34 +150,45 @@ public struct DesktopWidgetView: View {
             widgetHeader(compact: false)
 
             if let snapshot = viewModel.proxmoxSnapshot {
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(spacing: 6) {
-                        HStack(spacing: 10) {
-                            compactRing(label: "CPU", percent: snapshot.cpuPercent, tint: palette.cpuRing)
-                            compactRing(label: "RAM", percent: snapshot.memoryPercent, tint: palette.ramRing)
+                OfflineModuleOverlay(
+                    isOffline: viewModel.isProxmoxOffline,
+                    errorMessage: nil,
+                    lastUpdated: snapshot.fetchedAt,
+                    onRetry: nil
+                ) {
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(spacing: 6) {
+                            HStack(spacing: 10) {
+                                compactRing(label: "CPU", percent: snapshot.cpuPercent, tint: palette.cpuRing)
+                                compactRing(label: "RAM", percent: snapshot.memoryPercent, tint: palette.ramRing)
+                            }
+                            Text("\(formatBytesCompact(snapshot.memoryUsedBytes)) / \(formatBytesCompact(snapshot.memoryTotalBytes))")
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
-                        Text("\(formatBytesCompact(snapshot.memoryUsedBytes)) / \(formatBytesCompact(snapshot.memoryTotalBytes))")
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        .frame(width: 138)
+
+                        Divider().opacity(0.3)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            watchedLXCWrap(snapshot, maxCount: 4)
+
+                            if let pool = snapshot.zfsPools.first(where: { $0.health != .online || $0.isResilvering }) ?? snapshot.zfsPools.first {
+                                zfsCompactRow(pool)
+                            }
+
+                            if let activeJob = activeMediaJob {
+                                activeMediaMiniPill(activeJob)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(width: 138)
-
-                    Divider().opacity(0.3)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        watchedLXCWrap(snapshot, maxCount: 4)
-
-                        if let pool = snapshot.zfsPools.first(where: { $0.health != .online || $0.isResilvering }) ?? snapshot.zfsPools.first {
-                            zfsCompactRow(pool)
-                        }
-
-                        if let activeJob = activeMediaJob {
-                            activeMediaMiniPill(activeJob)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            } else if viewModel.isProxmoxOffline {
+                Spacer(minLength: 0)
+                offlineWidgetNotice(compact: false)
+                Spacer(minLength: 0)
             } else {
                 Spacer(minLength: 0)
                 unconfiguredNotice(compact: false)
@@ -180,30 +202,41 @@ public struct DesktopWidgetView: View {
             widgetHeader(compact: false)
 
             if let snapshot = viewModel.proxmoxSnapshot {
-                HStack(spacing: 8) {
-                    MetricRingView(
-                        title: "CPU",
-                        percent: snapshot.cpuPercent,
-                        subtitle: snapshot.cpuCores > 0 ? "\(snapshot.cpuCores) threads" : "Node load",
-                        baseTint: palette.cpuRing
-                    )
-                    MetricRingView(
-                        title: "RAM",
-                        percent: snapshot.memoryPercent,
-                        subtitle: "\(formatBytesCompact(snapshot.memoryUsedBytes)) / \(formatBytesCompact(snapshot.memoryTotalBytes))",
-                        baseTint: palette.ramRing
-                    )
-                }
+                OfflineModuleOverlay(
+                    isOffline: viewModel.isProxmoxOffline,
+                    errorMessage: nil,
+                    lastUpdated: snapshot.fetchedAt,
+                    onRetry: nil
+                ) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            MetricRingView(
+                                title: "CPU",
+                                percent: snapshot.cpuPercent,
+                                subtitle: snapshot.cpuCores > 0 ? "\(snapshot.cpuCores) threads" : "Node load",
+                                baseTint: palette.cpuRing
+                            )
+                            MetricRingView(
+                                title: "RAM",
+                                percent: snapshot.memoryPercent,
+                                subtitle: "\(formatBytesCompact(snapshot.memoryUsedBytes)) / \(formatBytesCompact(snapshot.memoryTotalBytes))",
+                                baseTint: palette.ramRing
+                            )
+                        }
 
-                watchedLXCWrap(snapshot, maxCount: 6)
+                        watchedLXCWrap(snapshot, maxCount: 6)
 
-                if !snapshot.zfsPools.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(snapshot.zfsPools.prefix(2)) { pool in
-                            zfsCompactRow(pool)
+                        if !snapshot.zfsPools.isEmpty {
+                            VStack(alignment: .leading, spacing: 5) {
+                                ForEach(snapshot.zfsPools.prefix(2)) { pool in
+                                    zfsCompactRow(pool)
+                                }
+                            }
                         }
                     }
                 }
+            } else if viewModel.isProxmoxOffline {
+                offlineWidgetNotice(compact: false)
             } else {
                 unconfiguredNotice(compact: false)
             }
@@ -217,6 +250,7 @@ public struct DesktopWidgetView: View {
                         icon: "opticaldisc",
                         tint: palette.armAccent,
                         job: viewModel.ripperSnapshot?.primaryJob,
+                        isOffline: viewModel.isRipperOffline,
                         idleText: "Drive idle"
                     )
                 }
@@ -227,6 +261,7 @@ public struct DesktopWidgetView: View {
                         icon: "film.stack",
                         tint: palette.handBrakeAccent,
                         job: viewModel.handBrakeSnapshot?.primaryJob,
+                        isOffline: viewModel.isHandBrakeOffline,
                         idleText: "Encoder idle"
                     )
                 }
@@ -385,10 +420,12 @@ public struct DesktopWidgetView: View {
     }
 
     private var activeMediaJob: RipJob? {
-        if viewModel.settings.showRipperModule, let rip = viewModel.ripperSnapshot?.primaryJob, rip.stage.isActive {
+        if viewModel.settings.showRipperModule, !viewModel.isRipperOffline,
+           let rip = viewModel.ripperSnapshot?.primaryJob, rip.stage.isActive {
             return rip
         }
         if viewModel.settings.handBrake.enabled, viewModel.settings.showHandBrakeModule,
+           !viewModel.isHandBrakeOffline,
            let hb = viewModel.handBrakeSnapshot?.primaryJob, hb.stage.isActive {
             return hb
         }
@@ -416,16 +453,20 @@ public struct DesktopWidgetView: View {
         .background(tint.opacity(0.14), in: Capsule())
     }
 
-    private func mediaSummaryRow(title: String, icon: String, tint: Color, job: RipJob?, idleText: String) -> some View {
+    private func mediaSummaryRow(title: String, icon: String, tint: Color, job: RipJob?, isOffline: Bool, idleText: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Image(systemName: icon)
+                Image(systemName: isOffline ? "wifi.slash" : icon)
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .foregroundStyle(isOffline ? .orange : tint)
                 Text(title)
                     .font(.system(size: 10.5, weight: .semibold))
                 Spacer()
-                if let job, job.stage.isActive {
+                if isOffline {
+                    Text("Offline")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                } else if let job, job.stage.isActive {
                     Text(job.title)
                         .font(.system(size: 10))
                         .lineLimit(1)
@@ -441,7 +482,7 @@ public struct DesktopWidgetView: View {
                 }
             }
 
-            if let job, job.stage.isActive, let pct = job.progressPercent {
+            if !isOffline, let job, job.stage.isActive, let pct = job.progressPercent {
                 ProgressView(value: pct / 100.0)
                     .progressViewStyle(.linear)
                     .tint(tint)
@@ -451,6 +492,23 @@ public struct DesktopWidgetView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func offlineWidgetNotice(compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Proxmox Offline")
+                    .font(.system(size: 11, weight: .semibold))
+                if !compact {
+                    Text("Unable to reach host.")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     private func unconfiguredNotice(compact: Bool) -> some View {

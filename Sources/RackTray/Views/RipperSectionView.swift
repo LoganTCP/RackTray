@@ -16,8 +16,10 @@ public struct RipperSectionView: View {
                 systemImage: "opticaldisc",
                 tint: viewModel.settings.handBrake.enabled ? palette.armAccent : palette.handBrakeAccent,
                 isRefreshing: viewModel.isRefreshingRipper,
+                isOffline: viewModel.isRipperOffline,
                 snapshot: viewModel.ripperSnapshot,
                 error: viewModel.ripperError,
+                offlineTitle: viewModel.settings.handBrake.enabled ? "ARM Ripper Offline" : "Disc Ripper Offline",
                 idleMessage: "Drive idle — waiting for next disc",
                 unconfiguredTitle: viewModel.settings.handBrake.enabled ? "Configure ARM Ripper" : "Monitor ARM or HandBrake",
                 unconfiguredSubtitle: viewModel.settings.handBrake.enabled
@@ -25,6 +27,7 @@ public struct RipperSectionView: View {
                     : "Set an ARM JSON endpoint or log file path to track rips.",
                 webGUIHelp: "Open ARM Web GUI",
                 onOpenWebGUI: viewModel.settings.armWebGUIURL != nil ? { viewModel.openARMWebGUI() } : nil,
+                onRetry: { Task { await viewModel.refreshRipper() } },
                 onSetupTap: { viewModel.openSettings(section: .media) }
             )
         }
@@ -47,13 +50,16 @@ public struct HandBrakeSectionView: View {
                 systemImage: "film.stack",
                 tint: palette.handBrakeAccent,
                 isRefreshing: viewModel.isRefreshingHandBrake,
+                isOffline: viewModel.isHandBrakeOffline,
                 snapshot: viewModel.handBrakeSnapshot,
                 error: viewModel.handBrakeError,
+                offlineTitle: "HandBrake Server Offline",
                 idleMessage: "Encoder idle — queue empty",
                 unconfiguredTitle: "Configure HandBrake Server",
                 unconfiguredSubtitle: "Connect via SSH/Docker, HTTP endpoint, or log file.",
                 webGUIHelp: "Open HandBrake Web GUI",
                 onOpenWebGUI: viewModel.settings.handBrakeWebGUIURL != nil ? { viewModel.openHandBrakeWebGUI() } : nil,
+                onRetry: { Task { await viewModel.refreshHandBrake() } },
                 onSetupTap: { viewModel.openSettings(section: .media) }
             )
         }
@@ -65,13 +71,16 @@ private struct MediaWorkerContentView: View {
     let systemImage: String
     let tint: Color
     let isRefreshing: Bool
+    let isOffline: Bool
     let snapshot: RipperSnapshot?
     let error: String?
+    let offlineTitle: String
     let idleMessage: String
     let unconfiguredTitle: String
     let unconfiguredSubtitle: String
     let webGUIHelp: String
     let onOpenWebGUI: (() -> Void)?
+    let onRetry: () -> Void
     let onSetupTap: () -> Void
 
     var body: some View {
@@ -87,6 +96,13 @@ private struct MediaWorkerContentView: View {
                     ProgressView()
                         .controlSize(.mini)
                         .scaleEffect(0.8)
+                } else if isOffline {
+                    Text("OFFLINE")
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.orange.opacity(0.15), in: Capsule())
                 } else if let source = snapshot?.sourceDescription {
                     Text(source)
                         .font(.system(size: 10, design: .monospaced))
@@ -106,20 +122,24 @@ private struct MediaWorkerContentView: View {
             }
 
             if let snapshot {
-                if let job = snapshot.primaryJob {
-                    jobCard(job)
-                } else {
-                    idleRow
+                OfflineModuleOverlay(
+                    isOffline: isOffline,
+                    errorMessage: error,
+                    lastUpdated: snapshot.checkedAt,
+                    onRetry: onRetry
+                ) {
+                    if let job = snapshot.primaryJob {
+                        jobCard(job)
+                    } else {
+                        idleRow
+                    }
                 }
             } else if let error {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(.orange)
-                    Text(error)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
+                OfflineModuleInlineBanner(
+                    title: offlineTitle,
+                    errorMessage: error,
+                    onRetry: onRetry
+                )
             } else {
                 unconfiguredRow
             }
@@ -128,8 +148,9 @@ private struct MediaWorkerContentView: View {
 
     private func jobCard(_ job: RipJob) -> some View {
         let stageColor: Color = switch job.stage {
-        case .transcoding: .indigo
+        case .transcoding, .encoding: .indigo
         case .ripping: .cyan
+        case .tagging: .teal
         case .identifying, .waiting: .blue
         case .completed: .green
         case .failed: .red

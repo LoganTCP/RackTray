@@ -65,6 +65,7 @@ public final class HUDViewModel {
     public var offloadState: OffloadRunState = .idle
     public var activeOffloadMode: OffloadTransferMode = .oneWayBackup
     public var backupQuickActionError: String?
+    public var shortcutActionError: String?
 
     // MARK: - App Updates State
 
@@ -112,6 +113,7 @@ public final class HUDViewModel {
     public var onLookAndFeelChanged: (() -> Void)?
     public var onRequestOpenWizard: (() -> Void)?
     public var onRequestOpenPopover: (() -> Void)?
+    public var onRequestClosePopover: (() -> Void)?
     public var onRequestOpenSettings: ((SettingsSection?) -> Void)?
 
     // MARK: - Services
@@ -124,6 +126,7 @@ public final class HUDViewModel {
     private let notificationService = NotificationService()
     private let loginItemService = LoginItemService()
     private let faviconService = FaviconService()
+    private let smbMountService = SMBMountService()
     private let updateService = AppUpdateService()
 
     private var pollingTask: Task<Void, Never>?
@@ -299,7 +302,37 @@ public final class HUDViewModel {
     // MARK: - Quick Shortcuts (Browser, Finder, SMB Mount & Favicons)
 
     public func openURLInBrowser(_ url: URL) {
+        onRequestClosePopover?()
         NSWorkspace.shared.open(url)
+    }
+
+    public func openShortcutURL(_ url: URL) {
+        shortcutActionError = nil
+        if url.scheme?.lowercased() == "smb" {
+            onRequestClosePopover?()
+            mountAndOpenSMBShare(url, onError: { [weak self] message in
+                self?.shortcutActionError = message
+            })
+            return
+        }
+        onRequestClosePopover?()
+        if !NSWorkspace.shared.open(url) {
+            shortcutActionError = "Could not open \(url.absoluteString)"
+        }
+    }
+
+    private func mountAndOpenSMBShare(_ smbURL: URL, onError: @escaping @MainActor (String) -> Void) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let localURL = try await self.smbMountService.mountAndResolveLocalURL(for: smbURL)
+                _ = NSWorkspace.shared.open(localURL)
+            } catch SMBMountError.cancelled {
+                // User cancelled the macOS credentials dialog — do not surface as an error
+            } catch {
+                onError(error.localizedDescription)
+            }
+        }
     }
 
     public func openProxmoxWebGUI() {
@@ -327,6 +360,7 @@ public final class HUDViewModel {
         let expanded = NSString(string: raw).expandingTildeInPath
         let url = URL(fileURLWithPath: expanded)
         if FileManager.default.fileExists(atPath: url.path) {
+            onRequestClosePopover?()
             NSWorkspace.shared.open(url)
         } else {
             backupQuickActionError = "Source folder not found: \(raw)"
@@ -342,6 +376,7 @@ public final class HUDViewModel {
             let expanded = NSString(string: raw).expandingTildeInPath
             let url = URL(fileURLWithPath: expanded)
             if FileManager.default.fileExists(atPath: url.path) {
+                onRequestClosePopover?()
                 NSWorkspace.shared.open(url)
             } else {
                 backupQuickActionError = "SMB share not mounted at \(raw)"
@@ -351,20 +386,21 @@ public final class HUDViewModel {
                 backupQuickActionError = "Invalid SMB share URL: \(settings.offload.sshSMBShareURL)"
                 return
             }
-            if !NSWorkspace.shared.open(smbURL) {
-                backupQuickActionError = "Could not open SMB share: \(smbURL.absoluteString)"
-            }
+            onRequestClosePopover?()
+            mountAndOpenSMBShare(smbURL, onError: { [weak self] message in
+                self?.backupQuickActionError = message
+            })
         }
     }
 
     public func preloadShortcutFavicons() {
-        for shortcut in settings.additionalShortcuts where shortcut.iconKind == .favicon {
+        for shortcut in settings.additionalShortcuts where !shortcut.isSMBShortcut && shortcut.iconKind == .favicon {
             loadFaviconIfNeeded(for: shortcut)
         }
     }
 
     public func loadFaviconIfNeeded(for shortcut: AdditionalShortcut, forceRefresh: Bool = false) {
-        guard shortcut.iconKind == .favicon, let url = shortcut.resolvedURL else { return }
+        guard !shortcut.isSMBShortcut, shortcut.iconKind == .favicon, let url = shortcut.resolvedURL else { return }
         if !forceRefresh && (faviconImages[shortcut.id] != nil || loadingFaviconIDs.contains(shortcut.id)) {
             return
         }
@@ -490,45 +526,54 @@ public final class HUDViewModel {
         }
     }
 
-    // MARK: - Computed Menu Bar State
+    // MARK: - Computed Offline & Menu Bar State
+
+    public var isProxmoxOffline: Bool {
+        !settings.demoModeEnabled && proxmoxError != nil
+    }
+
+    public var isRipperOffline: Bool {
+        !settings.demoModeEnabled && ripperError != nil
+    }
+
+    public var isHandBrakeOffline: Bool {
+        !settings.demoModeEnabled && handBrakeError != nil
+    }
+
+    private var resolvedMenuBarStatus: MenuBarStatusResolver.ResolvedStatus {
+        MenuBarStatusResolver.resolve(
+            defaultSymbolName: settings.menuBarIcon.symbolName,
+            showBackupModule: settings.showBackupModule,
+            offloadState: offloadState,
+            showRipperModule: settings.showRipperModule,
+            ripperSnapshot: ripperSnapshot,
+            isRipperOffline: isRipperOffline,
+            showHandBrakeModule: settings.showHandBrakeModule,
+            handBrakeEnabled: settings.handBrake.enabled,
+            handBrakeSnapshot: handBrakeSnapshot,
+            isHandBrakeOffline: isHandBrakeOffline,
+            showProxmoxModule: settings.showProxmoxModule,
+            proxmoxSnapshot: proxmoxSnapshot,
+            isProxmoxOffline: isProxmoxOffline
+        )
+    }
 
     public var menuBarSymbolName: String {
-        if settings.showBackupModule, offloadState.isRunning {
-            return "arrow.triangle.2.circlepath.circle.fill"
-        }
-        if settings.showRipperModule, let rip = ripperSnapshot?.primaryJob, rip.stage.isActive {
-            return "opticaldisc.fill"
-        }
-        if settings.showHandBrakeModule, settings.handBrake.enabled, let hb = handBrakeSnapshot?.primaryJob, hb.stage.isActive {
-            return "film.fill"
-        }
-        if settings.showProxmoxModule, proxmoxSnapshot?.hasZFSAlert == true {
-            return "exclamationmark.triangle.fill"
-        }
-        return settings.menuBarIcon.symbolName
+        resolvedMenuBarStatus.symbolName
     }
 
     public var menuBarBadgeText: String? {
-        if settings.showBackupModule, case .running(let progress) = offloadState, let pct = progress.totalPercent {
-            return "\(Int(pct.rounded()))%"
-        }
-        if settings.showRipperModule, let rip = ripperSnapshot?.primaryJob, rip.stage.isActive, let pct = rip.progressPercent {
-            return "\(Int(pct.rounded()))%"
-        }
-        if settings.showHandBrakeModule, settings.handBrake.enabled, let hb = handBrakeSnapshot?.primaryJob, hb.stage.isActive, let pct = hb.progressPercent {
-            return "\(Int(pct.rounded()))%"
-        }
-        return nil
+        resolvedMenuBarStatus.badgeText
     }
 
     // MARK: - Lifecycle & Polling
 
     public var currentAppVersionString: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.0"
     }
 
     public var currentAppVersion: AppVersion {
-        AppVersion(parsing: currentAppVersionString) ?? AppVersion(major: 1, minor: 5, patch: 0)
+        AppVersion(parsing: currentAppVersionString) ?? AppVersion(major: 1, minor: 6, patch: 0)
     }
 
     public var isRunningFromAppBundle: Bool {

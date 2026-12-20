@@ -188,7 +188,91 @@ public actor RipperMonitorService {
             throw RipperMonitorError.httpError(statusCode: http.statusCode)
         }
 
-        return try RipperParser.parseARMJSON(data)
+        let parsed = try RipperParser.parseARMJSON(data)
+        return await enrichAudioJobsWithABCDELogs(parsed, baseURL: url, session: session, apiKey: apiKey)
+    }
+
+    private func enrichAudioJobsWithABCDELogs(
+        _ jobs: [RipJob],
+        baseURL: URL,
+        session: URLSession,
+        apiKey: String
+    ) async -> [RipJob] {
+        var enriched: [RipJob] = []
+        enriched.reserveCapacity(jobs.count)
+
+        for job in jobs {
+            let discUpper = job.discType?.uppercased() ?? ""
+            let isAudioDisc = discUpper.contains("MUSIC") || discUpper.contains("AUDIO") || discUpper == "CD"
+            let needsProgress = (job.progressPercent ?? 0) <= 0
+            guard job.stage.isActive, isAudioDisc, needsProgress, let logfile = job.logfile, !logfile.isEmpty else {
+                enriched.append(job)
+                continue
+            }
+
+            if let abcde = await fetchABCDELogJob(logfile: logfile, baseURL: baseURL, session: session, apiKey: apiKey) {
+                let lowerTitle = job.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let hasGenericTitle = lowerTitle.isEmpty || lowerTitle == "no title" || lowerTitle == "music" || lowerTitle.hasPrefix("disc job #")
+                let mergedTitle = hasGenericTitle ? abcde.title : job.title
+                enriched.append(RipJob(
+                    id: job.id,
+                    title: mergedTitle,
+                    discType: job.discType ?? abcde.discType,
+                    stage: abcde.stage,
+                    progressPercent: abcde.progressPercent ?? job.progressPercent,
+                    fps: job.fps,
+                    eta: job.eta,
+                    detailLine: abcde.detailLine ?? job.detailLine,
+                    logfile: job.logfile,
+                    updatedAt: job.updatedAt
+                ))
+            } else {
+                enriched.append(job)
+            }
+        }
+        return enriched
+    }
+
+    private func fetchABCDELogJob(
+        logfile: String,
+        baseURL: URL,
+        session: URLSession,
+        apiKey: String
+    ) async -> RipJob? {
+        for mode in ["full", "download"] {
+            var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+            comps?.path = "/logreader"
+            comps?.queryItems = [
+                URLQueryItem(name: "logfile", value: logfile),
+                URLQueryItem(name: "mode", value: mode)
+            ]
+            guard let logURL = comps?.url else { continue }
+
+            var request = URLRequest(url: logURL)
+            request.httpMethod = "GET"
+            let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKey.isEmpty {
+                request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+                request.setValue(trimmedKey, forHTTPHeaderField: "X-API-Key")
+            }
+
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else {
+                continue
+            }
+
+            let text = String(decoding: data, as: UTF8.self)
+            // Skip HTML login/error pages
+            let trimmedStart = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmedStart.hasPrefix("<!doctype") || trimmedStart.hasPrefix("<html") {
+                continue
+            }
+            if let job = RipperParser.parseABCDELog(text, sourcePath: logfile) {
+                return job
+            }
+        }
+        return nil
     }
 
     public static func readTail(ofFileAtPath path: String, maxBytes: UInt64) throws -> String {

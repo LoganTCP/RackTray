@@ -166,4 +166,65 @@ struct RipperParserTests {
         #expect(colonJobs[0].fps == 95.40)
         #expect(colonJobs[0].eta == "00h14m05s")
     }
+
+    @Test("Parses abcde Audio CD ripping, encoding, tagging, and completion logs")
+    func parsesABCDEAudioCDProgress() {
+        let rippingLog = """
+        [INFO] ARM: Starting abcde for audio CD
+        Grabbing entire CD - tracks: 01 02 03 04 05 06 07 08 09 10
+        Selected: #1 (Daft Punk / Discovery)
+        Grabbing track 04: Harder, Better, Faster, Stronger...
+        """
+
+        let ripJobs = RipperParser.parseLogContent(rippingLog, sourcePath: "/home/arm/logs/music.log")
+        #expect(ripJobs.count == 1)
+        #expect(ripJobs[0].title == "Daft Punk / Discovery")
+        #expect(ripJobs[0].discType == "CD")
+        #expect(ripJobs[0].stage == .ripping)
+        #expect(ripJobs[0].progressPercent == 24.0) // 4/10 * 60%
+        #expect(ripJobs[0].detailLine == "Track 4/10 · Harder, Better, Faster, Stronger")
+
+        let encodingLog = rippingLog + "\nEncoding track 5 of 10: Crescendolls..."
+        let encodeJobs = RipperParser.parseLogContent(encodingLog, sourcePath: "/home/arm/logs/music.log")
+        #expect(encodeJobs.count == 1)
+        #expect(encodeJobs[0].stage == .encoding)
+        #expect(encodeJobs[0].progressPercent == 39.0) // 4/10 * 60% + 5/10 * 30%
+        #expect(encodeJobs[0].detailLine == "Track 5/10 · Crescendolls")
+
+        let taggingLog = encodingLog + "\nTagging track 8 of 10: Superheroes..."
+        let tagJobs = RipperParser.parseLogContent(taggingLog, sourcePath: "/home/arm/logs/music.log")
+        #expect(tagJobs.count == 1)
+        #expect(tagJobs[0].stage == .tagging)
+        #expect(tagJobs[0].progressPercent == 47.0) // 24 + 15 + 8
+        #expect(tagJobs[0].detailLine == "Track 8/10 · Superheroes")
+
+        let doneLog = taggingLog + "\nFinished."
+        let doneJobs = RipperParser.parseLogContent(doneLog, sourcePath: "/home/arm/logs/music.log")
+        #expect(doneJobs.count == 1)
+        #expect(doneJobs[0].stage == .completed)
+        #expect(doneJobs[0].progressPercent == 100.0)
+    }
+
+    @Test("Extracts logfile field from ARM JSON joblist for abcde enrichment")
+    func extractsARMJobLogfile() throws {
+        let json = """
+        {
+          "success": true,
+          "results": {
+            "0": {
+              "job_id": "88",
+              "title": "No Title",
+              "disctype": "music",
+              "status": "ripping",
+              "progress": "0",
+              "logfile": "music_1700000000.log"
+            }
+          }
+        }
+        """
+        let jobs = try RipperParser.parseARMJSON(Data(json.utf8))
+        #expect(jobs.count == 1)
+        #expect(jobs[0].discType == "MUSIC")
+        #expect(jobs[0].logfile == "music_1700000000.log")
+    }
 }

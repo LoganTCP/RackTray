@@ -13,6 +13,10 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var desktopWidgetController: DesktopWidgetController!
     private var setupWizardController: SetupWizardController!
     private var settingsWindowController: SettingsWindowController!
+    private var globalOutsideClickMonitor: Any?
+    private var localOutsideClickMonitor: Any?
+    private var resignActiveObserver: NSObjectProtocol?
+    private var isModalPickerOpen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Keep RackTray strictly in the macOS menu bar with no Dock icon
@@ -152,7 +156,8 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             self?.resetPopoverSize()
         }
         viewModel.onModalPickerStateChange = { [weak self] isOpen in
-            // Prevent the transient popover from closing while NSOpenPanel is presented
+            // Prevent the transient popover from closing while NSOpenPanel / NSAlert is presented
+            self?.isModalPickerOpen = isOpen
             self?.popover.behavior = isOpen ? .applicationDefined : .transient
         }
         viewModel.onDesktopWidgetChanged = { [weak self] in
@@ -181,10 +186,11 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             self?.viewModel.activeTab = .dashboard
             self?.showPopover()
         }
+        viewModel.onRequestClosePopover = { [weak self] in
+            self?.closePopover()
+        }
         viewModel.onRequestOpenSettings = { [weak self] section in
-            if self?.popover.isShown == true {
-                self?.popover.performClose(nil)
-            }
+            self?.closePopover()
             self?.setupMainMenu()
             self?.settingsWindowController?.present(section: section)
         }
@@ -223,8 +229,11 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             _ = viewModel.settings.appearanceMode
             _ = viewModel.settings.themePreset
             _ = viewModel.proxmoxSnapshot
+            _ = viewModel.proxmoxError
             _ = viewModel.ripperSnapshot
+            _ = viewModel.ripperError
             _ = viewModel.handBrakeSnapshot
+            _ = viewModel.handBrakeError
             _ = viewModel.offloadState
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -382,9 +391,76 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
     private func togglePopover() {
         if popover.isShown {
-            popover.performClose(nil)
+            closePopover()
         } else {
             showPopover()
+        }
+    }
+
+    private func closePopover() {
+        stopOutsideClickMonitoring()
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        stopOutsideClickMonitoring()
+    }
+
+    private func startOutsideClickMonitoring() {
+        stopOutsideClickMonitoring()
+
+        // Global monitor fires for clicks delivered to any other app / Desktop outside the popover
+        globalOutsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.popover.isShown, !self.isModalPickerOpen else { return }
+                self.closePopover()
+            }
+        }
+
+        // Local monitor catches clicks on RackTray's own other windows (e.g. Desktop Widget) while ignoring
+        // clicks inside the popover, on the menu bar status icon, or inside open popup menus.
+        localOutsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, self.popover.isShown, !self.isModalPickerOpen else { return event }
+            let popoverWindow = self.popover.contentViewController?.view.window
+            let statusWindow = self.statusItem?.button?.window
+            if let targetWindow = event.window {
+                let isPopover = targetWindow === popoverWindow
+                let isStatusItem = targetWindow === statusWindow
+                let isMenuPopup = targetWindow.level.rawValue >= NSWindow.Level.popUpMenu.rawValue
+                if !isPopover && !isStatusItem && !isMenuPopup {
+                    self.closePopover()
+                }
+            }
+            return event
+        }
+
+        // Also collapse the popover whenever another app takes focus (e.g. Finder / browser / Cmd+Tab)
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.popover.isShown, !self.isModalPickerOpen else { return }
+                self.closePopover()
+            }
+        }
+    }
+
+    private func stopOutsideClickMonitoring() {
+        if let monitor = globalOutsideClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalOutsideClickMonitor = nil
+        }
+        if let monitor = localOutsideClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            localOutsideClickMonitor = nil
+        }
+        if let observer = resignActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignActiveObserver = nil
         }
     }
 
@@ -394,6 +470,9 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             autoFitPopoverIfNeeded(force: false)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             NSApp.activate(ignoringOtherApps: true)
+            // Make the popover window key immediately so nested SwiftUI Menus open on the very first click
+            popover.contentViewController?.view.window?.makeKey()
+            startOutsideClickMonitoring()
             // Measure again once attached to its screen so auto-fit is pixel-accurate
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(30))

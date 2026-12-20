@@ -18,11 +18,16 @@ public struct SettingsWindowView: View {
 
     // Inline Shortcut Editor state
     @ViewState private var editingShortcutID: UUID?
+    @ViewState private var draftKind: ShortcutKind = .web
     @ViewState private var draftTitle: String = ""
     @ViewState private var draftURL: String = ""
     @ViewState private var draftIconKind: ShortcutIconKind = .favicon
     @ViewState private var draftSymbol: String = "globe"
     @ViewState private var draftCustomImagePath: String = ""
+    @ViewState private var draftSMBShares: [ShortcutShareItem] = []
+    @ViewState private var editingShareID: UUID?
+    @ViewState private var newShareName: String = ""
+    @ViewState private var newSharePath: String = ""
     @ViewState private var isAddingNewShortcut: Bool = false
 
     public init(viewModel: HUDViewModel, navigation: SettingsNavigationState) {
@@ -464,7 +469,7 @@ public struct SettingsWindowView: View {
                 )
 
                 if viewModel.settings.enableAdditionalShortcuts {
-                    Text("Pin up to \(AdditionalShortcut.maxCount) quick browser links as glass icon tiles at the top of your HUD.")
+                    Text("Pin up to \(AdditionalShortcut.maxCount) quick browser links or SMB server shares at the top of your HUD.")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
 
@@ -477,9 +482,19 @@ public struct SettingsWindowView: View {
                                         .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(item.displayTitle)
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                            .lineLimit(1)
+                                        HStack(spacing: 5) {
+                                            Text(item.displayTitle)
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .lineLimit(1)
+                                            if item.isSMBShortcut {
+                                                Text(item.hasShareDropdown ? "SMB · \(item.resolvedSMBShares.count) shares" : "SMB")
+                                                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                                                    .foregroundStyle(palette.primary)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(palette.primary.opacity(0.14), in: Capsule())
+                                            }
+                                        }
                                         Text(item.urlString)
                                             .font(.system(size: 10, design: .monospaced))
                                             .foregroundStyle(.secondary)
@@ -560,25 +575,77 @@ public struct SettingsWindowView: View {
 
     private var shortcutEditorForm: some View {
         let palette = viewModel.themePalette
-        let canSave = !draftURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let previewShortcut = AdditionalShortcut(
+            id: editingShortcutID ?? UUID(),
+            kind: draftKind,
+            title: draftTitle,
+            urlString: draftURL,
+            iconKind: draftIconKind,
+            symbolName: draftSymbol,
+            customImagePath: draftCustomImagePath,
+            smbShares: draftSMBShares
+        )
+        let canSave = previewShortcut.resolvedURL != nil
+        let availableIconKinds: [ShortcutIconKind] = draftKind == .smb
+            ? [.sfSymbol, .customImage]
+            : ShortcutIconKind.allCases
+
         return VStack(alignment: .leading, spacing: 9) {
-            Text(isAddingNewShortcut ? "NEW SHORTCUT" : "EDIT SHORTCUT")
-                .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(.secondary)
+            HStack {
+                Text(isAddingNewShortcut ? "NEW SHORTCUT" : "EDIT SHORTCUT")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("Shortcut Type", selection: $draftKind) {
+                    ForEach(ShortcutKind.allCases) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 250)
+                .onChange(of: draftKind) { _, newKind in
+                    if newKind == .smb {
+                        let trimmed = draftURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty || trimmed == "https://" || trimmed == "http://" {
+                            draftURL = "smb://"
+                        }
+                        if draftIconKind == .favicon {
+                            draftIconKind = .sfSymbol
+                            if draftSymbol == "globe" {
+                                draftSymbol = "externaldrive.connected.to.line.below"
+                            }
+                        }
+                    } else {
+                        let trimmed = draftURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty || trimmed == "smb://" {
+                            draftURL = "https://"
+                        }
+                    }
+                }
+            }
 
             HStack(spacing: 8) {
                 labeledField("Label") {
-                    TextField("e.g. Jellyfin", text: $draftTitle)
+                    TextField(draftKind == .smb ? "e.g. TrueNAS" : "e.g. Jellyfin", text: $draftTitle)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5))
                 }
                 .frame(width: 150)
 
-                labeledField("Browser URL") {
-                    TextField("https://example.com", text: $draftURL)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5, design: .monospaced))
+                labeledField(draftKind == .smb ? "SMB Server (one host per shortcut)" : "Browser URL") {
+                    TextField(
+                        draftKind == .smb ? "smb://192.168.1.x or smb://user@nas.local/Media" : "https://example.com",
+                        text: $draftURL
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
                 }
+            }
+
+            if draftKind == .smb {
+                smbSharesEditorSection(previewShortcut: previewShortcut, palette: palette)
             }
 
             HStack {
@@ -587,14 +654,14 @@ public struct SettingsWindowView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Picker("Icon Source", selection: $draftIconKind) {
-                    ForEach(ShortcutIconKind.allCases) { kind in
+                    ForEach(availableIconKinds) { kind in
                         Text(kind.displayName).tag(kind)
                     }
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .controlSize(.small)
-                .frame(width: 260)
+                .frame(width: draftKind == .smb ? 190 : 260)
             }
 
             switch draftIconKind {
@@ -702,41 +769,213 @@ public struct SettingsWindowView: View {
         }
     }
 
+    private func smbSharesEditorSection(previewShortcut: AdditionalShortcut, palette: RackTrayPalette) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("PREDEFINED SHARES / MOUNT POINTS ON THIS SERVER")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(draftSMBShares.count >= 2 ? "Opens dropdown" : "Mounts directly")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            Text("Optional: add directories on this single server. 1 share mounts directly on click; 2+ shares open a dropdown menu. Spaces are percent-encoded automatically.")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+
+            if !draftSMBShares.isEmpty {
+                VStack(spacing: 4) {
+                    ForEach(Array(draftSMBShares.enumerated()), id: \.element.id) { index, share in
+                        let isEditingThisShare = editingShareID == share.id
+                        HStack(spacing: 6) {
+                            Image(systemName: "externaldrive.connected.to.line.below")
+                                .font(.system(size: 10))
+                                .foregroundStyle(palette.primary)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(share.displayName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .lineLimit(1)
+                                if let resolved = previewShortcut.resolvedSMBURL(forSharePath: share.sharePath) {
+                                    Text(resolved.absoluteString)
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                            Spacer()
+                            if index > 0 {
+                                Button {
+                                    draftSMBShares.swapAt(index, index - 1)
+                                } label: {
+                                    Image(systemName: "chevron.up")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .help("Move up")
+                            }
+                            if index < draftSMBShares.count - 1 {
+                                Button {
+                                    draftSMBShares.swapAt(index, index + 1)
+                                } label: {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .help("Move down")
+                            }
+                            Button("Edit") {
+                                editingShareID = share.id
+                                newShareName = share.name
+                                newSharePath = share.sharePath
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("Edit share")
+
+                            Button(role: .destructive) {
+                                if editingShareID == share.id {
+                                    editingShareID = nil
+                                    newShareName = ""
+                                    newSharePath = ""
+                                }
+                                draftSMBShares.removeAll { $0.id == share.id }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 9.5))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("Delete share")
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(
+                            isEditingThisShare ? palette.primary.opacity(0.10) : Color.primary.opacity(0.035),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(isEditingThisShare ? palette.primary.opacity(0.45) : Color.clear, lineWidth: 0.8)
+                        )
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField("Label (optional)", text: $newShareName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+                    .frame(width: 120)
+
+                TextField("Share path (e.g. Backups/MacBook Air)", text: $newSharePath)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11, design: .monospaced))
+
+                if editingShareID != nil {
+                    Button("Cancel") {
+                        editingShareID = nil
+                        newShareName = ""
+                        newSharePath = ""
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Update Share") {
+                        let cleanPath = newSharePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cleanPath.isEmpty, let targetID = editingShareID else { return }
+                        if let idx = draftSMBShares.firstIndex(where: { $0.id == targetID }) {
+                            draftSMBShares[idx].name = newShareName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            draftSMBShares[idx].sharePath = cleanPath
+                        }
+                        editingShareID = nil
+                        newShareName = ""
+                        newSharePath = ""
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.primary)
+                    .controlSize(.small)
+                    .disabled(newSharePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } else {
+                    Button("Add Share") {
+                        let cleanPath = newSharePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cleanPath.isEmpty else { return }
+                        draftSMBShares.append(
+                            ShortcutShareItem(
+                                name: newShareName.trimmingCharacters(in: .whitespacesAndNewlines),
+                                sharePath: cleanPath
+                            )
+                        )
+                        newShareName = ""
+                        newSharePath = ""
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(newSharePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .padding(8)
+        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
     private func beginNewShortcut() {
         editingShortcutID = nil
         isAddingNewShortcut = true
+        draftKind = .web
         draftTitle = ""
         draftURL = "https://"
         draftIconKind = .favicon
         draftSymbol = "globe"
         draftCustomImagePath = ""
+        draftSMBShares = []
+        editingShareID = nil
+        newShareName = ""
+        newSharePath = ""
     }
 
     private func beginEditingShortcut(_ item: AdditionalShortcut) {
         isAddingNewShortcut = false
         editingShortcutID = item.id
+        draftKind = item.isSMBShortcut ? .smb : .web
         draftTitle = item.title
         draftURL = item.urlString
-        draftIconKind = item.iconKind
+        draftIconKind = (draftKind == .smb && item.iconKind == .favicon) ? .sfSymbol : item.iconKind
         draftSymbol = item.symbolName
         draftCustomImagePath = item.customImagePath
+        draftSMBShares = item.smbShares
+        editingShareID = nil
+        newShareName = ""
+        newSharePath = ""
     }
 
     private func cancelShortcutEditor() {
         isAddingNewShortcut = false
         editingShortcutID = nil
+        draftSMBShares = []
+        editingShareID = nil
+        newShareName = ""
+        newSharePath = ""
     }
 
     private func commitShortcutDraft() {
         let cleanURL = draftURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanURL.isEmpty else { return }
+        let finalIconKind: ShortcutIconKind = (draftKind == .smb && draftIconKind == .favicon) ? .sfSymbol : draftIconKind
+        let finalShares = draftKind == .smb ? draftSMBShares : []
         let shortcut = AdditionalShortcut(
             id: editingShortcutID ?? UUID(),
+            kind: draftKind,
             title: draftTitle.trimmingCharacters(in: .whitespacesAndNewlines),
             urlString: cleanURL,
-            iconKind: draftIconKind,
+            iconKind: finalIconKind,
             symbolName: draftSymbol,
-            customImagePath: draftCustomImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            customImagePath: draftCustomImagePath.trimmingCharacters(in: .whitespacesAndNewlines),
+            smbShares: finalShares
         )
         if isAddingNewShortcut {
             viewModel.addShortcut(shortcut)

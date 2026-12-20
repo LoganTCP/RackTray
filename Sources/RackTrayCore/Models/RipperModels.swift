@@ -143,6 +143,8 @@ public enum RipStage: String, Codable, Sendable, Equatable {
     case idle
     case identifying
     case ripping
+    case encoding
+    case tagging
     case transcoding
     case waiting
     case completed
@@ -153,6 +155,8 @@ public enum RipStage: String, Codable, Sendable, Equatable {
         case .idle: return "Idle"
         case .identifying: return "Identifying"
         case .ripping: return "Ripping"
+        case .encoding: return "Encoding"
+        case .tagging: return "Tagging"
         case .transcoding: return "Transcoding"
         case .waiting: return "Queued"
         case .completed: return "Completed"
@@ -162,7 +166,7 @@ public enum RipStage: String, Codable, Sendable, Equatable {
 
     public var isActive: Bool {
         switch self {
-        case .identifying, .ripping, .transcoding, .waiting:
+        case .identifying, .ripping, .encoding, .tagging, .transcoding, .waiting:
             return true
         case .idle, .completed, .failed:
             return false
@@ -180,6 +184,7 @@ public struct RipJob: Sendable, Equatable, Identifiable {
     public let fps: Double?
     public let eta: String?
     public let detailLine: String?
+    public let logfile: String?
     public let updatedAt: Date
 
     public init(
@@ -191,6 +196,7 @@ public struct RipJob: Sendable, Equatable, Identifiable {
         fps: Double? = nil,
         eta: String? = nil,
         detailLine: String? = nil,
+        logfile: String? = nil,
         updatedAt: Date = Date()
     ) {
         self.id = id
@@ -201,6 +207,7 @@ public struct RipJob: Sendable, Equatable, Identifiable {
         self.fps = fps
         self.eta = eta
         self.detailLine = detailLine
+        self.logfile = logfile
         self.updatedAt = updatedAt
     }
 }

@@ -46,7 +46,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Sendable, Hasha
         case .lookAndFeel:
             return "look feel theme color appearance dark light system custom hex menu bar icon widget desktop glass"
         case .shortcuts:
-            return "additional shortcuts quick links browser url favicon icon custom image github bar show hide visibility"
+            return "additional shortcuts quick links browser url favicon icon custom image github bar show hide visibility smb share finder mount dropdown nas server"
         case .proxmox:
             return "proxmox ve host ip port api token secret keychain lxc containers watched zfs node multi cluster power start stop restart shutdown tls self signed show hide visibility module"
         case .media:

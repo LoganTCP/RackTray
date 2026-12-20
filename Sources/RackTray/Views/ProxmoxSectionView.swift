@@ -39,11 +39,24 @@ public struct ProxmoxSectionView: View {
                 }
 
                 if let snapshot = viewModel.proxmoxSnapshot {
-                    metricsRow(snapshot)
-                    lxcSection(snapshot)
-                    zfsSection(snapshot)
+                    OfflineModuleOverlay(
+                        isOffline: viewModel.isProxmoxOffline,
+                        errorMessage: viewModel.proxmoxError,
+                        lastUpdated: snapshot.fetchedAt,
+                        onRetry: { Task { await viewModel.refreshProxmox() } }
+                    ) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            metricsRow(snapshot)
+                            lxcSection(snapshot)
+                            zfsSection(snapshot)
+                        }
+                    }
                 } else if let error = viewModel.proxmoxError {
-                    errorBanner(error)
+                    OfflineModuleInlineBanner(
+                        title: "Proxmox VE Offline",
+                        errorMessage: error,
+                        onRetry: { Task { await viewModel.refreshProxmox() } }
+                    )
                 } else {
                     unconfiguredView
                 }
@@ -103,13 +116,20 @@ public struct ProxmoxSectionView: View {
                 ProgressView()
                     .controlSize(.mini)
                     .scaleEffect(0.8)
+            } else if viewModel.isProxmoxOffline {
+                Text("OFFLINE")
+                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.orange.opacity(0.15), in: Capsule())
             } else if let snapshot = viewModel.proxmoxSnapshot {
                 Text("up \(formatUptime(snapshot.uptimeSeconds))")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
 
-            if viewModel.settings.enableProxmoxNodeActions, let snapshot = viewModel.proxmoxSnapshot {
+            if viewModel.settings.enableProxmoxNodeActions, !viewModel.isProxmoxOffline, let snapshot = viewModel.proxmoxSnapshot {
                 Menu {
                     Button {
                         confirmAndRunNodeAction(.reboot, nodeName: snapshot.nodeName)
@@ -474,24 +494,6 @@ public struct ProxmoxSectionView: View {
         }
         .padding(8)
         .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-    }
-
-    private func errorBanner(_ error: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "wifi.exclamationmark")
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Unable to reach Proxmox")
-                    .font(.system(size: 11.5, weight: .semibold))
-                Text(error)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-            }
-            Spacer()
-        }
-        .padding(8)
-        .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     private var unconfiguredView: some View {
