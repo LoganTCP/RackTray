@@ -71,8 +71,8 @@ swift test
 To compile an optimized Universal (`arm64` + `x86_64`) `RackTray.app` with its custom icon and drag-and-drop `.dmg` installer:
 
 ```bash
-./scripts/bundle-app.sh 1.6.0
-open dist/RackTray-v1.6.0-macos-universal.dmg
+./scripts/bundle-app.sh 1.6.1
+open dist/RackTray-v1.6.1-macos-universal.dmg
 ```
 
 ---

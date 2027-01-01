@@ -569,11 +569,11 @@ public final class HUDViewModel {
     // MARK: - Lifecycle & Polling
 
     public var currentAppVersionString: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.1"
     }
 
     public var currentAppVersion: AppVersion {
-        AppVersion(parsing: currentAppVersionString) ?? AppVersion(major: 1, minor: 6, patch: 0)
+        AppVersion(parsing: currentAppVersionString) ?? AppVersion(major: 1, minor: 6, patch: 1)
     }
 
     public var isRunningFromAppBundle: Bool {
