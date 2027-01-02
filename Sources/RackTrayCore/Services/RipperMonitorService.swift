@@ -263,10 +263,10 @@ public actor RipperMonitorService {
         }
 
         let parsed = try RipperParser.parseARMJSON(data)
-        return await enrichAudioJobsWithABCDELogs(parsed, baseURL: url, session: session, apiKey: apiKey)
+        return await enrichAudioJobsWithABCDEProgress(parsed, baseURL: url, session: session, apiKey: apiKey)
     }
 
-    private func enrichAudioJobsWithABCDELogs(
+    private func enrichAudioJobsWithABCDEProgress(
         _ jobs: [RipJob],
         baseURL: URL,
         session: URLSession,
@@ -279,12 +279,12 @@ public actor RipperMonitorService {
             let discUpper = job.discType?.uppercased() ?? ""
             let isAudioDisc = discUpper.contains("MUSIC") || discUpper.contains("AUDIO") || discUpper == "CD"
             let needsProgress = (job.progressPercent ?? 0) <= 0
-            guard job.stage.isActive, isAudioDisc, needsProgress, let logfile = job.logfile, !logfile.isEmpty else {
+            guard job.stage.isActive, isAudioDisc, needsProgress, let remoteFile = job.logfile, !remoteFile.isEmpty else {
                 enriched.append(job)
                 continue
             }
 
-            if let abcde = await fetchABCDELogJob(logfile: logfile, baseURL: baseURL, session: session, apiKey: apiKey) {
+            if let abcde = await fetchABCDEProgress(remoteFile: remoteFile, baseURL: baseURL, session: session, apiKey: apiKey) {
                 let lowerTitle = job.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 let hasGenericTitle = lowerTitle.isEmpty || lowerTitle == "no title" || lowerTitle == "music" || lowerTitle.hasPrefix("disc job #")
                 let mergedTitle = hasGenericTitle ? abcde.title : job.title
@@ -307,8 +307,8 @@ public actor RipperMonitorService {
         return enriched
     }
 
-    private func fetchABCDELogJob(
-        logfile: String,
+    private func fetchABCDEProgress(
+        remoteFile: String,
         baseURL: URL,
         session: URLSession,
         apiKey: String
@@ -317,12 +317,12 @@ public actor RipperMonitorService {
             var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
             comps?.path = "/logreader"
             comps?.queryItems = [
-                URLQueryItem(name: "logfile", value: logfile),
+                URLQueryItem(name: "logfile", value: remoteFile),
                 URLQueryItem(name: "mode", value: mode)
             ]
-            guard let logURL = comps?.url else { continue }
+            guard let readerURL = comps?.url else { continue }
 
-            var request = URLRequest(url: logURL)
+            var request = URLRequest(url: readerURL)
             request.httpMethod = "GET"
             let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedKey.isEmpty {
@@ -342,7 +342,7 @@ public actor RipperMonitorService {
             if trimmedStart.hasPrefix("<!doctype") || trimmedStart.hasPrefix("<html") {
                 continue
             }
-            if let job = RipperParser.parseABCDELog(text, sourcePath: logfile) {
+            if let job = RipperParser.parseABCDELog(text, sourcePath: remoteFile) {
                 return job
             }
         }
