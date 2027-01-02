@@ -34,21 +34,50 @@ public struct RipperPollResult: Sendable, Equatable {
 }
 
 public actor RipperMonitorService {
-    /// Tracks active jobs seen in prior polls so we detect active -> completed (or active -> removed) transitions once.
-    private var trackedActiveJobs: [String: RipJob] = [:]
-    private var notifiedCompletedIDs: Set<String> = []
+    /// Tracks active jobs per ARM instance so multiple instances detect completions independently.
+    private var trackedActiveJobsByInstance: [UUID: [String: RipJob]] = [:]
+    private var notifiedCompletedByInstance: [UUID: Set<String>] = [:]
     /// Keeps freshly completed jobs visible briefly (60s) before falling back to idle.
-    private var completedDisplayExpiry: [String: Date] = [:]
+    private var completedExpiryByInstance: [UUID: [String: Date]] = [:]
 
     public init() {}
 
     public func resetTracking() {
-        trackedActiveJobs.removeAll()
-        notifiedCompletedIDs.removeAll()
-        completedDisplayExpiry.removeAll()
+        trackedActiveJobsByInstance.removeAll()
+        notifiedCompletedByInstance.removeAll()
+        completedExpiryByInstance.removeAll()
+    }
+
+    public func poll(instance: ARMInstanceConfig, apiKey: String) async throws -> RipperPollResult {
+        try await poll(
+            instanceID: instance.id,
+            mode: instance.mode,
+            endpointURL: instance.endpointURL,
+            apiKey: apiKey,
+            allowSelfSignedCerts: instance.allowSelfSignedCerts,
+            logPath: instance.logPath
+        )
     }
 
     public func poll(
+        mode: RipperSourceMode,
+        endpointURL: String,
+        apiKey: String,
+        allowSelfSignedCerts: Bool,
+        logPath: String
+    ) async throws -> RipperPollResult {
+        try await poll(
+            instanceID: ARMInstanceConfig.legacyMigratedID,
+            mode: mode,
+            endpointURL: endpointURL,
+            apiKey: apiKey,
+            allowSelfSignedCerts: allowSelfSignedCerts,
+            logPath: logPath
+        )
+    }
+
+    public func poll(
+        instanceID: UUID,
         mode: RipperSourceMode,
         endpointURL: String,
         apiKey: String,
@@ -80,10 +109,21 @@ public actor RipperMonitorService {
         }
 
         let now = Date()
-        let completed = evaluateCompletions(from: jobs, now: now)
-        let visibleJobs = filterDisplayJobs(jobs, now: now)
+        let completed = evaluateCompletions(for: instanceID, from: jobs, now: now)
+        let visibleJobs = filterDisplayJobs(for: instanceID, jobs: jobs, now: now)
         let snapshot = RipperSnapshot(jobs: visibleJobs, sourceDescription: sourceDescription, checkedAt: now)
         return RipperPollResult(snapshot: snapshot, newlyCompleted: completed)
+    }
+
+    public func testConnection(instance: ARMInstanceConfig, apiKey: String) async throws -> String {
+        try await testConnection(
+            instanceID: instance.id,
+            mode: instance.mode,
+            endpointURL: instance.endpointURL,
+            apiKey: apiKey,
+            allowSelfSignedCerts: instance.allowSelfSignedCerts,
+            logPath: instance.logPath
+        )
     }
 
     public func testConnection(
@@ -93,8 +133,27 @@ public actor RipperMonitorService {
         allowSelfSignedCerts: Bool,
         logPath: String
     ) async throws -> String {
+        try await testConnection(
+            instanceID: ARMInstanceConfig.legacyMigratedID,
+            mode: mode,
+            endpointURL: endpointURL,
+            apiKey: apiKey,
+            allowSelfSignedCerts: allowSelfSignedCerts,
+            logPath: logPath
+        )
+    }
+
+    private func testConnection(
+        instanceID: UUID,
+        mode: RipperSourceMode,
+        endpointURL: String,
+        apiKey: String,
+        allowSelfSignedCerts: Bool,
+        logPath: String
+    ) async throws -> String {
         let start = ContinuousClock.now
         let result = try await poll(
+            instanceID: instanceID,
             mode: mode,
             endpointURL: endpointURL,
             apiKey: apiKey,
@@ -109,11 +168,14 @@ public actor RipperMonitorService {
         return "Connected to \(result.snapshot.sourceDescription) (\(ms) ms) · Idle (drive waiting)"
     }
 
-    private func filterDisplayJobs(_ jobs: [RipJob], now: Date) -> [RipJob] {
-        completedDisplayExpiry = completedDisplayExpiry.filter { $0.value > now }
+    private func filterDisplayJobs(for instanceID: UUID, jobs: [RipJob], now: Date) -> [RipJob] {
+        var expiryMap = completedExpiryByInstance[instanceID] ?? [:]
+        expiryMap = expiryMap.filter { $0.value > now }
+        completedExpiryByInstance[instanceID] = expiryMap
+
         return jobs.filter { job in
             if job.stage == .completed {
-                if let expiry = completedDisplayExpiry[job.id], expiry > now {
+                if let expiry = expiryMap[job.id], expiry > now {
                     return true
                 }
                 return false
@@ -122,8 +184,17 @@ public actor RipperMonitorService {
         }
     }
 
-    /// Evaluates state transitions against prior active jobs. Exposed for deterministic unit testing.
+    /// Evaluates state transitions against prior active jobs (single-instance overload for unit tests).
     public func evaluateCompletions(from currentJobs: [RipJob], now: Date = Date()) -> [CompletedRipEvent] {
+        evaluateCompletions(for: ARMInstanceConfig.legacyMigratedID, from: currentJobs, now: now)
+    }
+
+    /// Evaluates state transitions against prior active jobs for a specific ARM instance.
+    public func evaluateCompletions(for instanceID: UUID, from currentJobs: [RipJob], now: Date = Date()) -> [CompletedRipEvent] {
+        var trackedActiveJobs = trackedActiveJobsByInstance[instanceID] ?? [:]
+        var notifiedCompletedIDs = notifiedCompletedByInstance[instanceID] ?? []
+        var completedDisplayExpiry = completedExpiryByInstance[instanceID] ?? [:]
+
         var events: [CompletedRipEvent] = []
         var nextActive: [String: RipJob] = [:]
         let currentByID = Dictionary(uniqueKeysWithValues: currentJobs.map { ($0.id, $0) })
@@ -162,6 +233,9 @@ public actor RipperMonitorService {
         }
 
         trackedActiveJobs = nextActive
+        trackedActiveJobsByInstance[instanceID] = trackedActiveJobs
+        notifiedCompletedByInstance[instanceID] = notifiedCompletedIDs
+        completedExpiryByInstance[instanceID] = completedDisplayExpiry
         return events
     }
 

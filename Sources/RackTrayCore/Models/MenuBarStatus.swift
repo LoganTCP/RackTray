@@ -13,6 +13,7 @@ public enum MenuBarStatusResolver {
         }
     }
 
+    /// Single-instance compatibility overload.
     public static func resolve(
         defaultSymbolName: String,
         showBackupModule: Bool,
@@ -28,25 +29,83 @@ public enum MenuBarStatusResolver {
         proxmoxSnapshot: ProxmoxSnapshot?,
         isProxmoxOffline: Bool
     ) -> ResolvedStatus {
-        if showBackupModule, offloadState.isRunning {
-            let badge: String?
-            if case .running(let progress) = offloadState, let pct = progress.totalPercent {
-                badge = "\(Int(pct.rounded()))%"
-            } else {
-                badge = nil
+        resolveMultiInstance(
+            defaultSymbolName: defaultSymbolName,
+            showBackupModule: showBackupModule,
+            backupStates: [offloadState],
+            showRipperModule: showRipperModule,
+            ripperStates: [(snapshot: ripperSnapshot, isOffline: isRipperOffline)],
+            showEngramModule: false,
+            engramStates: [],
+            showHandBrakeModule: showHandBrakeModule && handBrakeEnabled,
+            handBrakeStates: [(snapshot: handBrakeSnapshot, isOffline: isHandBrakeOffline)],
+            showProxmoxModule: showProxmoxModule,
+            proxmoxSnapshot: proxmoxSnapshot,
+            isProxmoxOffline: isProxmoxOffline
+        )
+    }
+
+    /// Multi-instance resolver across all Backup Profiles, ARM instances, Engram instances,
+    /// HandBrake instances, and Proxmox VE ZFS alerts.
+    public static func resolveMultiInstance(
+        defaultSymbolName: String,
+        showBackupModule: Bool,
+        backupStates: [OffloadRunState],
+        showRipperModule: Bool,
+        ripperStates: [(snapshot: RipperSnapshot?, isOffline: Bool)],
+        showEngramModule: Bool,
+        engramStates: [(snapshot: EngramSnapshot?, isOffline: Bool)],
+        showHandBrakeModule: Bool,
+        handBrakeStates: [(snapshot: RipperSnapshot?, isOffline: Bool)],
+        showProxmoxModule: Bool,
+        proxmoxSnapshot: ProxmoxSnapshot?,
+        isProxmoxOffline: Bool
+    ) -> ResolvedStatus {
+        if showBackupModule {
+            for state in backupStates where state.isRunning {
+                let badge: String?
+                if case .running(let progress) = state, let pct = progress.totalPercent {
+                    badge = "\(Int(pct.rounded()))%"
+                } else {
+                    badge = nil
+                }
+                return ResolvedStatus(symbolName: "arrow.triangle.2.circlepath.circle.fill", badgeText: badge)
             }
-            return ResolvedStatus(symbolName: "arrow.triangle.2.circlepath.circle.fill", badgeText: badge)
         }
 
-        if showRipperModule, !isRipperOffline, let rip = ripperSnapshot?.primaryJob, rip.stage.isActive {
-            let badge = rip.progressPercent.map { "\(Int($0.rounded()))%" }
-            return ResolvedStatus(symbolName: "opticaldisc.fill", badgeText: badge)
+        if showRipperModule {
+            for item in ripperStates where !item.isOffline {
+                if let rip = item.snapshot?.primaryJob, rip.stage.isActive {
+                    let badge = rip.progressPercent.map { "\(Int($0.rounded()))%" }
+                    return ResolvedStatus(symbolName: "opticaldisc.fill", badgeText: badge)
+                }
+            }
         }
 
-        if showHandBrakeModule, handBrakeEnabled, !isHandBrakeOffline,
-           let hb = handBrakeSnapshot?.primaryJob, hb.stage.isActive {
-            let badge = hb.progressPercent.map { "\(Int($0.rounded()))%" }
-            return ResolvedStatus(symbolName: "film.fill", badgeText: badge)
+        if showEngramModule {
+            for item in engramStates where !item.isOffline {
+                if let job = item.snapshot?.activeJobs.first {
+                    let badge = job.progressPercent.map { "\(Int($0.rounded()))%" }
+                    return ResolvedStatus(symbolName: "opticaldisc.fill", badgeText: badge)
+                }
+            }
+        }
+
+        if showHandBrakeModule {
+            for item in handBrakeStates where !item.isOffline {
+                if let hb = item.snapshot?.primaryJob, hb.stage.isActive {
+                    let badge = hb.progressPercent.map { "\(Int($0.rounded()))%" }
+                    return ResolvedStatus(symbolName: "film.fill", badgeText: badge)
+                }
+            }
+        }
+
+        if showEngramModule {
+            for item in engramStates where !item.isOffline {
+                if item.snapshot?.reviewJobs.isEmpty == false {
+                    return ResolvedStatus(symbolName: "exclamationmark.circle.fill", badgeText: "Review")
+                }
+            }
         }
 
         if showProxmoxModule, !isProxmoxOffline, proxmoxSnapshot?.hasZFSAlert == true {

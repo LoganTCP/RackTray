@@ -36,26 +36,34 @@ public struct HandBrakeSSHInvocation: Sendable, Equatable {
     public let sourceDescription: String
 }
 
-/// Polls a dedicated HandBrake server (separate from ARM), supporting:
-/// 1. SSH / Docker (`docker logs --tail 200 <container>` or remote log file via SSH)
+/// Polls dedicated HandBrake server(s) (including multiple Docker containers on the same SSH host), supporting:
+/// 1. SSH / Docker (`docker logs --tail 500 <container>` or remote log file via SSH)
 /// 2. HTTP JSON status endpoint
 /// 3. Local / mounted SMB log file
 public actor HandBrakeMonitorService {
-    private var trackedActiveJobs: [String: RipJob] = [:]
-    private var notifiedCompletedIDs: Set<String> = []
+    private var trackedActiveJobsByInstance: [UUID: [String: RipJob]] = [:]
+    private var notifiedCompletedByInstance: [UUID: Set<String>] = [:]
     /// Keeps freshly completed HandBrake jobs visible for 60 seconds before falling back to idle
     /// (and avoids showing stale historical completions forever from old docker logs).
-    private var completedDisplayExpiry: [String: Date] = [:]
+    private var completedExpiryByInstance: [UUID: [String: Date]] = [:]
 
     public init() {}
 
     public func resetTracking() {
-        trackedActiveJobs.removeAll()
-        notifiedCompletedIDs.removeAll()
-        completedDisplayExpiry.removeAll()
+        trackedActiveJobsByInstance.removeAll()
+        notifiedCompletedByInstance.removeAll()
+        completedExpiryByInstance.removeAll()
+    }
+
+    public func poll(instance: HandBrakeInstanceConfig, apiKey: String) async throws -> RipperPollResult {
+        try await poll(instanceID: instance.id, config: instance.asHandBrakeConfig, apiKey: apiKey)
     }
 
     public func poll(config: HandBrakeConfig, apiKey: String) async throws -> RipperPollResult {
+        try await poll(instanceID: HandBrakeInstanceConfig.legacyMigratedID, config: config, apiKey: apiKey)
+    }
+
+    public func poll(instanceID: UUID, config: HandBrakeConfig, apiKey: String) async throws -> RipperPollResult {
         guard config.enabled else { throw HandBrakeMonitorError.disabled }
         guard config.isConfigured else { throw HandBrakeMonitorError.notConfigured }
 
@@ -88,17 +96,20 @@ public actor HandBrakeMonitorService {
         }
 
         let now = Date()
-        let completed = evaluateCompletions(from: jobs, now: now)
-        let visibleJobs = filterDisplayJobs(jobs, now: now)
+        let completed = evaluateCompletions(for: instanceID, from: jobs, now: now)
+        let visibleJobs = filterDisplayJobs(for: instanceID, jobs: jobs, now: now)
         let snapshot = RipperSnapshot(jobs: visibleJobs, sourceDescription: sourceDescription, checkedAt: now)
         return RipperPollResult(snapshot: snapshot, newlyCompleted: completed)
     }
 
-    private func filterDisplayJobs(_ jobs: [RipJob], now: Date) -> [RipJob] {
-        completedDisplayExpiry = completedDisplayExpiry.filter { $0.value > now }
+    private func filterDisplayJobs(for instanceID: UUID, jobs: [RipJob], now: Date) -> [RipJob] {
+        var expiryMap = completedExpiryByInstance[instanceID] ?? [:]
+        expiryMap = expiryMap.filter { $0.value > now }
+        completedExpiryByInstance[instanceID] = expiryMap
+
         return jobs.filter { job in
             if job.stage == .completed {
-                if let expiry = completedDisplayExpiry[job.id], expiry > now {
+                if let expiry = expiryMap[job.id], expiry > now {
                     return true
                 }
                 return false
@@ -107,9 +118,19 @@ public actor HandBrakeMonitorService {
         }
     }
 
+    public func testConnection(instance: HandBrakeInstanceConfig, apiKey: String) async throws -> String {
+        var testConfig = instance.asHandBrakeConfig
+        testConfig.enabled = true
+        return try await testConnection(instanceID: instance.id, config: testConfig, apiKey: apiKey)
+    }
+
     public func testConnection(config: HandBrakeConfig, apiKey: String) async throws -> String {
+        try await testConnection(instanceID: HandBrakeInstanceConfig.legacyMigratedID, config: config, apiKey: apiKey)
+    }
+
+    private func testConnection(instanceID: UUID, config: HandBrakeConfig, apiKey: String) async throws -> String {
         let start = ContinuousClock.now
-        let result = try await poll(config: config, apiKey: apiKey)
+        let result = try await poll(instanceID: instanceID, config: config, apiKey: apiKey)
         let elapsed = start.duration(to: .now)
         let ms = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
         if let job = result.snapshot.primaryJob {
@@ -120,6 +141,14 @@ public actor HandBrakeMonitorService {
 
     /// Evaluates active -> completed (or active -> removed) transitions for HandBrake jobs independently of ARM.
     public func evaluateCompletions(from currentJobs: [RipJob], now: Date = Date()) -> [CompletedRipEvent] {
+        evaluateCompletions(for: HandBrakeInstanceConfig.legacyMigratedID, from: currentJobs, now: now)
+    }
+
+    public func evaluateCompletions(for instanceID: UUID, from currentJobs: [RipJob], now: Date = Date()) -> [CompletedRipEvent] {
+        var trackedActiveJobs = trackedActiveJobsByInstance[instanceID] ?? [:]
+        var notifiedCompletedIDs = notifiedCompletedByInstance[instanceID] ?? []
+        var completedDisplayExpiry = completedExpiryByInstance[instanceID] ?? [:]
+
         var events: [CompletedRipEvent] = []
         var nextActive: [String: RipJob] = [:]
         let currentByID = Dictionary(uniqueKeysWithValues: currentJobs.map { ($0.id, $0) })
@@ -157,6 +186,9 @@ public actor HandBrakeMonitorService {
         }
 
         trackedActiveJobs = nextActive
+        trackedActiveJobsByInstance[instanceID] = trackedActiveJobs
+        notifiedCompletedByInstance[instanceID] = notifiedCompletedIDs
+        completedExpiryByInstance[instanceID] = completedDisplayExpiry
         return events
     }
 

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public enum DesktopWidgetSize: String, Codable, Sendable, CaseIterable, Identifiable {
@@ -31,6 +32,13 @@ public struct DesktopWidgetConfig: Codable, Sendable, Equatable {
     public var locked: Bool
     public var originX: Double?
     public var originY: Double?
+    /// Normalized position (`0.0...1.0`) within the screen's `visibleFrame` travel range
+    /// (`0.0` = left/bottom edge, `1.0` = right/top edge) so the widget stays anchored
+    /// proportionally across laptop screens and external 4K monitors.
+    public var relativeX: Double?
+    public var relativeY: Double?
+    /// Optional localized name of the screen the user dragged the widget onto.
+    public var preferredScreenName: String?
 
     public init(
         enabled: Bool = false,
@@ -38,7 +46,10 @@ public struct DesktopWidgetConfig: Codable, Sendable, Equatable {
         floatOnTop: Bool = false,
         locked: Bool = false,
         originX: Double? = nil,
-        originY: Double? = nil
+        originY: Double? = nil,
+        relativeX: Double? = nil,
+        relativeY: Double? = nil,
+        preferredScreenName: String? = nil
     ) {
         self.enabled = enabled
         self.size = size
@@ -46,6 +57,76 @@ public struct DesktopWidgetConfig: Codable, Sendable, Equatable {
         self.locked = locked
         self.originX = originX
         self.originY = originY
+        self.relativeX = relativeX
+        self.relativeY = relativeY
+        self.preferredScreenName = preferredScreenName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        self.size = (try? c.decodeIfPresent(DesktopWidgetSize.self, forKey: .size)) ?? .medium
+        self.floatOnTop = (try? c.decodeIfPresent(Bool.self, forKey: .floatOnTop)) ?? false
+        self.locked = (try? c.decodeIfPresent(Bool.self, forKey: .locked)) ?? false
+        self.originX = try? c.decodeIfPresent(Double.self, forKey: .originX)
+        self.originY = try? c.decodeIfPresent(Double.self, forKey: .originY)
+        self.relativeX = try? c.decodeIfPresent(Double.self, forKey: .relativeX)
+        self.relativeY = try? c.decodeIfPresent(Double.self, forKey: .relativeY)
+        self.preferredScreenName = try? c.decodeIfPresent(String.self, forKey: .preferredScreenName)
+    }
+}
+
+/// Pure normalized coordinate math for keeping the Desktop Glass Widget proportionally positioned
+/// across laptop displays and external 4K monitors without AppKit bottom-left coordinate drift.
+public enum DesktopWidgetPositioning {
+    public static func normalizedPosition(
+        forFrame frame: CGRect,
+        inVisibleFrame visible: CGRect
+    ) -> (relativeX: Double, relativeY: Double) {
+        let travelW = max(visible.width - frame.width, 0)
+        let travelH = max(visible.height - frame.height, 0)
+        let rx: Double
+        if travelW > 0.5 {
+            rx = min(max(Double((frame.origin.x - visible.minX) / travelW), 0.0), 1.0)
+        } else {
+            rx = 0.5
+        }
+        let ry: Double
+        if travelH > 0.5 {
+            ry = min(max(Double((frame.origin.y - visible.minY) / travelH), 0.0), 1.0)
+        } else {
+            ry = 0.5
+        }
+        return (rx, ry)
+    }
+
+    public static func resolvedOrigin(
+        forSize size: CGSize,
+        inVisibleFrame visible: CGRect,
+        relativeX: Double,
+        relativeY: Double
+    ) -> CGPoint {
+        let clampedRX = min(max(relativeX, 0.0), 1.0)
+        let clampedRY = min(max(relativeY, 0.0), 1.0)
+        let travelW = max(visible.width - size.width, 0)
+        let travelH = max(visible.height - size.height, 0)
+        let rawX = (visible.minX + CGFloat(clampedRX) * travelW).rounded()
+        let rawY = (visible.minY + CGFloat(clampedRY) * travelH).rounded()
+        let clampedX = min(max(rawX, visible.minX), max(visible.minX, visible.maxX - size.width))
+        let clampedY = min(max(rawY, visible.minY), max(visible.minY, visible.maxY - size.height))
+        return CGPoint(x: clampedX, y: clampedY)
+    }
+
+    public static func defaultTopRightOrigin(
+        forSize size: CGSize,
+        inVisibleFrame visible: CGRect,
+        margin: CGFloat = 24
+    ) -> CGPoint {
+        let rawX = visible.maxX - size.width - margin
+        let rawY = visible.maxY - size.height - margin
+        let clampedX = min(max(rawX, visible.minX), max(visible.minX, visible.maxX - size.width))
+        let clampedY = min(max(rawY, visible.minY), max(visible.minY, visible.maxY - size.height))
+        return CGPoint(x: clampedX.rounded(), y: clampedY.rounded())
     }
 }
 
@@ -53,6 +134,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     // Module Visibility Toggles
     public var showProxmoxModule: Bool
     public var showRipperModule: Bool
+    public var showEngramModule: Bool
     public var showHandBrakeModule: Bool
     public var showBackupModule: Bool
 
@@ -72,20 +154,32 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var enableAdditionalShortcuts: Bool
     public var additionalShortcuts: [AdditionalShortcut]
 
-    // Disc Ripper Monitor (ARM / Combined)
+    // Legacy single-instance ARM fields (kept in sync with primary ARM instance for backward compatibility)
     public var ripperMode: RipperSourceMode
     public var ripperEndpointURL: String
     public var ripperLogPath: String
     public var ripperAllowSelfSignedCerts: Bool
     public var notifyOnRipCompletion: Bool
 
-    // Separate HandBrake Server (optional — e.g. Docker container on Proxmox)
+    // Multi-instance ARM Rippers (v1.7.0)
+    public var armInstances: [ARMInstanceConfig]
+
+    // Multi-instance Engram Rippers (v1.7.0)
+    public var engramInstances: [EngramInstanceConfig]
+
+    // Legacy single-instance HandBrake (kept in sync with primary HandBrake instance)
     public var handBrake: HandBrakeConfig
 
-    // One-Way Folder Backup (rsync)
+    // Multi-instance HandBrake Servers (v1.7.0)
+    public var handBrakeInstances: [HandBrakeInstanceConfig]
+
+    // Legacy single-instance Folder Backup (kept in sync with primary backup profile)
     public var offload: OffloadConfig
     public var notifyOnOffloadCompletion: Bool
     public var notifyOnMissedBackupCatchUp: Bool
+
+    // Multiple Folder Backup Profiles (v1.7.0)
+    public var backupProfiles: [BackupProfileConfig]
 
     // Automatic App Updates (v1.5.0)
     public var checkForUpdatesOnStart: Bool
@@ -111,6 +205,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public init(
         showProxmoxModule: Bool = true,
         showRipperModule: Bool = true,
+        showEngramModule: Bool = false,
         showHandBrakeModule: Bool = true,
         showBackupModule: Bool = true,
         proxmoxHostURL: String = "",
@@ -127,10 +222,14 @@ public struct AppSettings: Codable, Sendable, Equatable {
         ripperLogPath: String = "",
         ripperAllowSelfSignedCerts: Bool = false,
         notifyOnRipCompletion: Bool = true,
+        armInstances: [ARMInstanceConfig]? = nil,
+        engramInstances: [EngramInstanceConfig] = [],
         handBrake: HandBrakeConfig = HandBrakeConfig(),
+        handBrakeInstances: [HandBrakeInstanceConfig]? = nil,
         offload: OffloadConfig = OffloadConfig(),
         notifyOnOffloadCompletion: Bool = true,
         notifyOnMissedBackupCatchUp: Bool = true,
+        backupProfiles: [BackupProfileConfig]? = nil,
         checkForUpdatesOnStart: Bool = true,
         automaticallyInstallUpdates: Bool = false,
         pollIntervalSeconds: Double = 10.0,
@@ -146,6 +245,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     ) {
         self.showProxmoxModule = showProxmoxModule
         self.showRipperModule = showRipperModule
+        self.showEngramModule = showEngramModule
         self.showHandBrakeModule = showHandBrakeModule
         self.showBackupModule = showBackupModule
         self.proxmoxHostURL = proxmoxHostURL
@@ -162,10 +262,38 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.ripperLogPath = ripperLogPath
         self.ripperAllowSelfSignedCerts = ripperAllowSelfSignedCerts
         self.notifyOnRipCompletion = notifyOnRipCompletion
+        self.armInstances = armInstances ?? [
+            ARMInstanceConfig(
+                id: ARMInstanceConfig.legacyMigratedID,
+                name: "ARM Ripper",
+                enabled: true,
+                mode: ripperMode,
+                endpointURL: ripperEndpointURL,
+                logPath: ripperLogPath,
+                allowSelfSignedCerts: ripperAllowSelfSignedCerts,
+                notifyOnCompletion: notifyOnRipCompletion
+            )
+        ]
+        self.engramInstances = engramInstances
         self.handBrake = handBrake
+        self.handBrakeInstances = handBrakeInstances ?? (
+            handBrake.enabled || !handBrake.sshTarget.isEmpty || !handBrake.endpointURL.isEmpty || !handBrake.logPath.isEmpty
+                ? [HandBrakeInstanceConfig(from: handBrake, id: HandBrakeInstanceConfig.legacyMigratedID, name: "HandBrake")]
+                : []
+        )
         self.offload = offload
         self.notifyOnOffloadCompletion = notifyOnOffloadCompletion
         self.notifyOnMissedBackupCatchUp = notifyOnMissedBackupCatchUp
+        self.backupProfiles = backupProfiles ?? [
+            BackupProfileConfig(
+                id: BackupProfileConfig.legacyMigratedID,
+                name: "Primary Backup",
+                enabled: true,
+                config: offload,
+                notifyOnCompletion: notifyOnOffloadCompletion,
+                notifyOnMissedCatchUp: notifyOnMissedBackupCatchUp
+            )
+        ]
         self.checkForUpdatesOnStart = checkForUpdatesOnStart
         self.automaticallyInstallUpdates = automaticallyInstallUpdates
         self.pollIntervalSeconds = pollIntervalSeconds
@@ -180,9 +308,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.desktopWidget = desktopWidget
     }
 
-    // Resilient backward-compatible decoder so v1.0.x/v1.1.x/v1.2.x settings migrate seamlessly
-    // AND hand-edit typos in an enum field (e.g. "themePreset": "default") fall back gracefully
-    // without wiping the rest of the user's config.json!
+    // Resilient backward-compatible decoder so v1.0.x–v1.6.x settings migrate seamlessly into v1.7.0
+    // multi-instance arrays AND hand-edit typos in an enum field fall back gracefully without wiping config.json.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.showProxmoxModule = (try? c.decodeIfPresent(Bool.self, forKey: .showProxmoxModule)) ?? true
@@ -202,15 +329,68 @@ public struct AppSettings: Codable, Sendable, Equatable {
         } else {
             self.additionalShortcuts = [AdditionalShortcut.defaultGitHubShortcut()]
         }
+
+        // Legacy ARM
         self.ripperMode = (try? c.decodeIfPresent(RipperSourceMode.self, forKey: .ripperMode)) ?? .httpEndpoint
         self.ripperEndpointURL = (try? c.decodeIfPresent(String.self, forKey: .ripperEndpointURL)) ?? ""
         self.ripperLogPath = (try? c.decodeIfPresent(String.self, forKey: .ripperLogPath)) ?? ""
         self.ripperAllowSelfSignedCerts = (try? c.decodeIfPresent(Bool.self, forKey: .ripperAllowSelfSignedCerts)) ?? false
         self.notifyOnRipCompletion = (try? c.decodeIfPresent(Bool.self, forKey: .notifyOnRipCompletion)) ?? true
+
+        if let decodedARM = try? c.decodeIfPresent([ARMInstanceConfig].self, forKey: .armInstances) {
+            self.armInstances = decodedARM
+        } else {
+            // Migrate v1.6.x single ARM config into primary instance
+            self.armInstances = [
+                ARMInstanceConfig(
+                    id: ARMInstanceConfig.legacyMigratedID,
+                    name: "ARM Ripper",
+                    enabled: true,
+                    mode: self.ripperMode,
+                    endpointURL: self.ripperEndpointURL,
+                    logPath: self.ripperLogPath,
+                    allowSelfSignedCerts: self.ripperAllowSelfSignedCerts,
+                    notifyOnCompletion: self.notifyOnRipCompletion
+                )
+            ]
+        }
+
+        // Engram (new in v1.7.0)
+        self.engramInstances = (try? c.decodeIfPresent([EngramInstanceConfig].self, forKey: .engramInstances)) ?? []
+        let hasAnyEngram = !self.engramInstances.isEmpty
+        self.showEngramModule = (try? c.decodeIfPresent(Bool.self, forKey: .showEngramModule)) ?? hasAnyEngram
+
+        // Legacy & Multi HandBrake
         self.handBrake = (try? c.decodeIfPresent(HandBrakeConfig.self, forKey: .handBrake)) ?? HandBrakeConfig()
+        if let decodedHB = try? c.decodeIfPresent([HandBrakeInstanceConfig].self, forKey: .handBrakeInstances) {
+            self.handBrakeInstances = decodedHB
+        } else if self.handBrake.enabled || !self.handBrake.sshTarget.isEmpty || !self.handBrake.endpointURL.isEmpty || !self.handBrake.logPath.isEmpty {
+            self.handBrakeInstances = [
+                HandBrakeInstanceConfig(from: self.handBrake, id: HandBrakeInstanceConfig.legacyMigratedID, name: "HandBrake")
+            ]
+        } else {
+            self.handBrakeInstances = []
+        }
+
+        // Legacy & Multi Folder Backup Profiles
         self.offload = (try? c.decodeIfPresent(OffloadConfig.self, forKey: .offload)) ?? OffloadConfig()
         self.notifyOnOffloadCompletion = (try? c.decodeIfPresent(Bool.self, forKey: .notifyOnOffloadCompletion)) ?? true
         self.notifyOnMissedBackupCatchUp = (try? c.decodeIfPresent(Bool.self, forKey: .notifyOnMissedBackupCatchUp)) ?? true
+        if let decodedProfiles = try? c.decodeIfPresent([BackupProfileConfig].self, forKey: .backupProfiles) {
+            self.backupProfiles = decodedProfiles
+        } else {
+            self.backupProfiles = [
+                BackupProfileConfig(
+                    id: BackupProfileConfig.legacyMigratedID,
+                    name: "Primary Backup",
+                    enabled: true,
+                    config: self.offload,
+                    notifyOnCompletion: self.notifyOnOffloadCompletion,
+                    notifyOnMissedCatchUp: self.notifyOnMissedBackupCatchUp
+                )
+            ]
+        }
+
         self.checkForUpdatesOnStart = (try? c.decodeIfPresent(Bool.self, forKey: .checkForUpdatesOnStart)) ?? true
         self.automaticallyInstallUpdates = (try? c.decodeIfPresent(Bool.self, forKey: .automaticallyInstallUpdates)) ?? false
         self.pollIntervalSeconds = (try? c.decodeIfPresent(Double.self, forKey: .pollIntervalSeconds)) ?? 10.0
@@ -223,13 +403,35 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.customTheme = (try? c.decodeIfPresent(CustomThemeConfig.self, forKey: .customTheme)) ?? CustomThemeConfig()
         self.desktopWidget = (try? c.decodeIfPresent(DesktopWidgetConfig.self, forKey: .desktopWidget)) ?? DesktopWidgetConfig()
 
-        // Existing pre-v1.3.0 users who already configured a server shouldn't be forced through first-time onboarding
+        // Existing users who already configured a server shouldn't be forced through first-time onboarding
         let alreadyConfigured = !self.proxmoxHostURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            !self.ripperEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            !self.ripperLogPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            self.handBrake.isConfigured ||
-            self.offload.isConfigured
+            self.armInstances.contains(where: \.isConfigured) ||
+            self.engramInstances.contains(where: \.isConfigured) ||
+            self.handBrakeInstances.contains(where: \.isConfigured) ||
+            self.backupProfiles.contains(where: \.isConfigured)
         self.hasCompletedOnboarding = (try? c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding)) ?? alreadyConfigured
+    }
+
+    /// Keeps legacy single-instance fields mirrored from the first entry in each multi-instance array
+    /// so any external tools or older helpers reading `config.json` see consistent primary values.
+    public mutating func syncLegacyMirrorFields() {
+        if let firstARM = armInstances.first {
+            ripperMode = firstARM.mode
+            ripperEndpointURL = firstARM.endpointURL
+            ripperLogPath = firstARM.logPath
+            ripperAllowSelfSignedCerts = firstARM.allowSelfSignedCerts
+            notifyOnRipCompletion = firstARM.notifyOnCompletion
+        }
+        if let firstHB = handBrakeInstances.first {
+            handBrake = firstHB.asHandBrakeConfig
+        } else {
+            handBrake.enabled = false
+        }
+        if let firstBackup = backupProfiles.first {
+            offload = firstBackup.config
+            notifyOnOffloadCompletion = firstBackup.notifyOnCompletion
+            notifyOnMissedBackupCatchUp = firstBackup.notifyOnMissedCatchUp
+        }
     }
 
     public var watchedContainerNames: [String] {
@@ -244,21 +446,48 @@ public struct AppSettings: Codable, Sendable, Equatable {
         !proxmoxTokenID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    public var enabledARMInstances: [ARMInstanceConfig] {
+        armInstances.filter(\.enabled)
+    }
+
+    public var enabledEngramInstances: [EngramInstanceConfig] {
+        engramInstances.filter(\.enabled)
+    }
+
+    public var enabledHandBrakeInstances: [HandBrakeInstanceConfig] {
+        handBrakeInstances.filter(\.enabled)
+    }
+
+    public var enabledBackupProfiles: [BackupProfileConfig] {
+        backupProfiles.filter(\.enabled)
+    }
+
     public var isRipperConfigured: Bool {
-        switch ripperMode {
-        case .httpEndpoint:
-            return !ripperEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .logFile:
-            return !ripperLogPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        armInstances.contains(where: \.isConfigured)
+    }
+
+    public var isEngramConfigured: Bool {
+        engramInstances.contains(where: \.isConfigured)
     }
 
     public var isHandBrakeConfigured: Bool {
-        handBrake.isConfigured
+        handBrakeInstances.contains(where: \.isConfigured)
+    }
+
+    public var isAnyBackupConfigured: Bool {
+        backupProfiles.contains(where: \.isConfigured)
+    }
+
+    public var hasAnyEnabledHandBrake: Bool {
+        !enabledHandBrakeInstances.isEmpty || handBrake.enabled
     }
 
     public var hasAnyVisibleModule: Bool {
-        showProxmoxModule || showRipperModule || (showHandBrakeModule && handBrake.enabled) || showBackupModule
+        showProxmoxModule
+            || showRipperModule
+            || showEngramModule
+            || (showHandBrakeModule && hasAnyEnabledHandBrake)
+            || showBackupModule
     }
 
     public var proxmoxWebGUIURL: URL? {
@@ -269,6 +498,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
     }
 
     public var armWebGUIURL: URL? {
+        if let firstURL = enabledARMInstances.compactMap(\.resolvedWebGUIURL).first {
+            return firstURL
+        }
         guard ripperMode == .httpEndpoint else { return nil }
         let trimmed = ripperEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -278,6 +510,6 @@ public struct AppSettings: Codable, Sendable, Equatable {
     }
 
     public var handBrakeWebGUIURL: URL? {
-        handBrake.resolvedWebGUIURL
+        enabledHandBrakeInstances.compactMap(\.resolvedWebGUIURL).first ?? handBrake.resolvedWebGUIURL
     }
 }

@@ -17,6 +17,7 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var localOutsideClickMonitor: Any?
     private var resignActiveObserver: NSObjectProtocol?
     private var isModalPickerOpen = false
+    private var lastMeasuredIdealHeight: CGFloat = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Keep RackTray strictly in the macOS menu bar with no Dock icon
@@ -194,6 +195,13 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             self?.setupMainMenu()
             self?.settingsWindowController?.present(section: section)
         }
+        viewModel.onContentIdealHeightChange = { [weak self] idealHeight in
+            guard let self else { return }
+            self.lastMeasuredIdealHeight = idealHeight
+            if self.popover.isShown && self.viewModel.settings.popoverHeight == 0 {
+                self.autoFitPopoverIfNeeded(force: false)
+            }
+        }
     }
 
     private func applyAppearance() {
@@ -218,23 +226,30 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             _ = viewModel.activeTab
             _ = viewModel.showAllContainers
             _ = viewModel.showRsyncLog
+            _ = viewModel.expandedRsyncLogProfileIDs
             _ = viewModel.settings.showProxmoxModule
             _ = viewModel.settings.showRipperModule
+            _ = viewModel.settings.showEngramModule
             _ = viewModel.settings.showHandBrakeModule
             _ = viewModel.settings.showBackupModule
             _ = viewModel.settings.enableAdditionalShortcuts
             _ = viewModel.settings.additionalShortcuts
-            _ = viewModel.settings.handBrake.enabled
+            _ = viewModel.settings.armInstances
+            _ = viewModel.settings.engramInstances
+            _ = viewModel.settings.handBrakeInstances
+            _ = viewModel.settings.backupProfiles
             _ = viewModel.settings.menuBarIcon
             _ = viewModel.settings.appearanceMode
             _ = viewModel.settings.themePreset
             _ = viewModel.proxmoxSnapshot
             _ = viewModel.proxmoxError
-            _ = viewModel.ripperSnapshot
-            _ = viewModel.ripperError
-            _ = viewModel.handBrakeSnapshot
-            _ = viewModel.handBrakeError
-            _ = viewModel.offloadState
+            _ = viewModel.armSnapshots
+            _ = viewModel.armErrors
+            _ = viewModel.engramSnapshots
+            _ = viewModel.engramErrors
+            _ = viewModel.handBrakeSnapshots
+            _ = viewModel.handBrakeErrors
+            _ = viewModel.backupStates
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -470,46 +485,67 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             autoFitPopoverIfNeeded(force: false)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             NSApp.activate(ignoringOtherApps: true)
-            // Make the popover window key immediately so nested SwiftUI Menus open on the very first click
-            popover.contentViewController?.view.window?.makeKey()
+            // Make the popover window key so nested Menus open on first click,
+            // then clear initialFirstResponder so the top-bar Refresh button does NOT stay highlighted.
+            if let popoverWindow = popover.contentViewController?.view.window {
+                popoverWindow.makeKey()
+                popoverWindow.makeFirstResponder(nil)
+            }
             startOutsideClickMonitoring()
             // Measure again once attached to its screen so auto-fit is pixel-accurate
             Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(30))
-                self?.autoFitPopoverIfNeeded(force: false)
+                try? await Task.sleep(for: .milliseconds(35))
+                guard let self else { return }
+                self.autoFitPopoverIfNeeded(force: false)
+                self.popover.contentViewController?.view.window?.makeFirstResponder(nil)
             }
         }
     }
 
-    private var maxScreenSafeHeight: CGFloat {
+    private var activeScreenVisibleFrame: CGRect {
         let screen = statusItem?.button?.window?.screen ?? NSScreen.main
-        let visibleHeight = screen?.visibleFrame.height ?? 900
-        return max(480, min(920, visibleHeight - 72))
+        return screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private var maxScreenSafeHeight: CGFloat {
+        let visibleHeight = activeScreenVisibleFrame.height
+        return max(360, min(920, visibleHeight - 64))
+    }
+
+    private var maxScreenSafeWidth: CGFloat {
+        let visibleWidth = activeScreenVisibleFrame.width
+        return max(340, min(620, visibleWidth - 28))
+    }
+
+    private func clampedPopoverWidth(_ requested: CGFloat) -> CGFloat {
+        let maxW = maxScreenSafeWidth
+        let minW = min(380, maxW)
+        return min(max(requested, minW), maxW)
     }
 
     private func initialPopoverSize() -> NSSize {
-        let width = CGFloat(min(max(viewModel.settings.popoverWidth, 380), 620))
+        let width = clampedPopoverWidth(CGFloat(viewModel.settings.popoverWidth))
         let maxH = maxScreenSafeHeight
         if viewModel.settings.popoverHeight > 0 {
-            let height = CGFloat(min(max(viewModel.settings.popoverHeight, 380), Double(maxH)))
+            let height = CGFloat(min(max(viewModel.settings.popoverHeight, 340), Double(maxH)))
             return NSSize(width: width, height: height)
         }
-        return NSSize(width: width, height: min(720, maxH))
+        return NSSize(width: width, height: min(640, maxH))
     }
 
     private func applyPopoverSize(_ requested: CGSize) {
         let maxH = maxScreenSafeHeight
-        let clampedW = min(max(requested.width, 380), 620)
-        let clampedH = min(max(requested.height, 380), maxH)
+        let clampedW = clampedPopoverWidth(requested.width)
+        let clampedH = min(max(requested.height, 340), maxH)
         popover.contentSize = NSSize(width: clampedW, height: clampedH)
     }
 
     private func autoFitPopoverIfNeeded(force: Bool) {
         let maxH = maxScreenSafeHeight
-        let width = CGFloat(min(max(viewModel.settings.popoverWidth, 380), 620))
+        let width = clampedPopoverWidth(CGFloat(viewModel.settings.popoverWidth))
 
         if !force && viewModel.settings.popoverHeight > 0 {
-            let clampedH = CGFloat(min(max(viewModel.settings.popoverHeight, 380), Double(maxH)))
+            let clampedH = CGFloat(min(max(viewModel.settings.popoverHeight, 340), Double(maxH)))
             popover.contentSize = NSSize(width: width, height: clampedH)
             return
         }
@@ -519,13 +555,17 @@ final class RackTrayAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             return
         }
 
-        // Measure the SwiftUI content's natural height at the current width so everything fits without scrolling
-        let measured = hostingController.sizeThatFits(in: CGSize(width: width, height: maxH))
+        // Prefer the measured ScrollView content height (never forces ScrollView to overflow NSPopover)
         let idealHeight: CGFloat
-        if measured.height > 120 {
-            idealHeight = min(max(measured.height, 260), maxH)
+        if lastMeasuredIdealHeight > 120 {
+            idealHeight = min(max(lastMeasuredIdealHeight, 260), maxH)
         } else {
-            idealHeight = min(720, maxH)
+            let measured = hostingController.sizeThatFits(in: CGSize(width: width, height: maxH))
+            if measured.height > 120 {
+                idealHeight = min(max(measured.height, 260), maxH)
+            } else {
+                idealHeight = min(640, maxH)
+            }
         }
         popover.contentSize = NSSize(width: width, height: idealHeight)
     }

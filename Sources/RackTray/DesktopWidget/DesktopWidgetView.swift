@@ -117,6 +117,7 @@ public struct DesktopWidgetView: View {
                     isOffline: viewModel.isProxmoxOffline,
                     errorMessage: nil,
                     lastUpdated: snapshot.fetchedAt,
+                    compact: true,
                     onRetry: nil
                 ) {
                     HStack(spacing: 12) {
@@ -154,6 +155,7 @@ public struct DesktopWidgetView: View {
                     isOffline: viewModel.isProxmoxOffline,
                     errorMessage: nil,
                     lastUpdated: snapshot.fetchedAt,
+                    compact: true,
                     onRetry: nil
                 ) {
                     HStack(alignment: .top, spacing: 12) {
@@ -206,6 +208,7 @@ public struct DesktopWidgetView: View {
                     isOffline: viewModel.isProxmoxOffline,
                     errorMessage: nil,
                     lastUpdated: snapshot.fetchedAt,
+                    compact: true,
                     onRetry: nil
                 ) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -246,21 +249,25 @@ public struct DesktopWidgetView: View {
             VStack(alignment: .leading, spacing: 6) {
                 if viewModel.settings.showRipperModule {
                     mediaSummaryRow(
-                        title: viewModel.settings.handBrake.enabled ? "ARM Ripper" : "Disc Ripper",
+                        title: viewModel.settings.enabledARMInstances.count > 1 ? "ARM Rippers" : (viewModel.settings.hasAnyEnabledHandBrake ? "ARM Ripper" : "Disc Ripper"),
                         icon: "opticaldisc",
                         tint: palette.armAccent,
-                        job: viewModel.ripperSnapshot?.primaryJob,
+                        job: activeARMJob,
                         isOffline: viewModel.isRipperOffline,
                         idleText: "Drive idle"
                     )
                 }
 
-                if viewModel.settings.handBrake.enabled && viewModel.settings.showHandBrakeModule {
+                if viewModel.settings.showEngramModule {
+                    engramSummaryRow(tint: palette.engramAccent)
+                }
+
+                if viewModel.settings.hasAnyEnabledHandBrake && viewModel.settings.showHandBrakeModule {
                     mediaSummaryRow(
                         title: "HandBrake",
                         icon: "film.stack",
                         tint: palette.handBrakeAccent,
-                        job: viewModel.handBrakeSnapshot?.primaryJob,
+                        job: activeHandBrakeJob,
                         isOffline: viewModel.isHandBrakeOffline,
                         idleText: "Encoder idle"
                     )
@@ -419,17 +426,106 @@ public struct DesktopWidgetView: View {
         .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
+    private var activeARMJob: RipJob? {
+        for inst in viewModel.settings.enabledARMInstances {
+            if !viewModel.isProfileOffline(inst.id, in: viewModel.armErrors),
+               let job = viewModel.armSnapshots[inst.id]?.primaryJob,
+               job.stage.isActive {
+                return job
+            }
+        }
+        return nil
+    }
+
+    private var activeEngramJob: EngramJob? {
+        for inst in viewModel.settings.enabledEngramInstances {
+            if !viewModel.isProfileOffline(inst.id, in: viewModel.engramErrors),
+               let job = viewModel.engramSnapshots[inst.id]?.activeJobs.first {
+                return job
+            }
+        }
+        for inst in viewModel.settings.enabledEngramInstances {
+            if !viewModel.isProfileOffline(inst.id, in: viewModel.engramErrors),
+               let job = viewModel.engramSnapshots[inst.id]?.reviewJobs.first {
+                return job
+            }
+        }
+        return nil
+    }
+
+    private var activeHandBrakeJob: RipJob? {
+        for inst in viewModel.settings.enabledHandBrakeInstances {
+            if !viewModel.isProfileOffline(inst.id, in: viewModel.handBrakeErrors),
+               let job = viewModel.handBrakeSnapshots[inst.id]?.primaryJob,
+               job.stage.isActive {
+                return job
+            }
+        }
+        return nil
+    }
+
     private var activeMediaJob: RipJob? {
-        if viewModel.settings.showRipperModule, !viewModel.isRipperOffline,
-           let rip = viewModel.ripperSnapshot?.primaryJob, rip.stage.isActive {
+        if viewModel.settings.showRipperModule, let rip = activeARMJob {
             return rip
         }
-        if viewModel.settings.handBrake.enabled, viewModel.settings.showHandBrakeModule,
-           !viewModel.isHandBrakeOffline,
-           let hb = viewModel.handBrakeSnapshot?.primaryJob, hb.stage.isActive {
+        if viewModel.settings.showEngramModule, let eng = activeEngramJob, eng.stage.isActive {
+            let titleWithEp = eng.currentEpisode.map { "\(eng.title) · \($0)" } ?? eng.title
+            return RipJob(id: eng.id, title: titleWithEp, stage: .ripping, progressPercent: eng.progressPercent)
+        }
+        if viewModel.settings.hasAnyEnabledHandBrake, viewModel.settings.showHandBrakeModule, let hb = activeHandBrakeJob {
             return hb
         }
         return nil
+    }
+
+    private func engramSummaryRow(tint: Color) -> some View {
+        let job = activeEngramJob
+        let isOffline = viewModel.isEngramOffline
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: isOffline ? "wifi.slash" : "sparkles.tv")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(isOffline ? .orange : (job?.stage == .reviewNeeded ? .orange : tint))
+                Text("Engram")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Spacer()
+                if isOffline {
+                    Text("Offline")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                } else if let job, job.stage == .reviewNeeded {
+                    Text("Review · \(job.title)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                } else if let job, job.stage.isActive {
+                    let epSuffix = job.currentEpisode.map { " \($0)" } ?? ""
+                    Text("\(job.title)\(epSuffix)")
+                        .font(.system(size: 10))
+                        .lineLimit(1)
+                    if let pct = job.progressPercent {
+                        Text("\(Int(pct.rounded()))%")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(tint)
+                    }
+                } else {
+                    Text("Drive idle")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !isOffline, let job, job.stage.isActive, let pct = job.progressPercent {
+                ProgressView(value: pct / 100.0)
+                    .progressViewStyle(.linear)
+                    .tint(tint)
+                    .scaleEffect(y: 0.7)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func activeMediaMiniPill(_ job: RipJob) -> some View {

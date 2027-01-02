@@ -90,6 +90,68 @@ public final class SettingsStore: @unchecked Sendable {
         try secretStore.save(key, for: .handBrakeAPIKey)
     }
 
+    // MARK: - Per-Instance Multi-Service Keychain Secrets (v1.7.0)
+
+    public static func armAPIKeyAccount(for id: UUID) -> String {
+        "arm.\(id.uuidString.lowercased()).apiKey"
+    }
+
+    public static func handBrakeAPIKeyAccount(for id: UUID) -> String {
+        "handbrake.\(id.uuidString.lowercased()).apiKey"
+    }
+
+    public static func engramAPIKeyAccount(for id: UUID) -> String {
+        "engram.\(id.uuidString.lowercased()).apiKey"
+    }
+
+    public func loadARMAPIKey(for id: UUID, fallbackToLegacy: Bool = false) throws -> String {
+        if let value = try secretStore.load(forAccount: Self.armAPIKeyAccount(for: id)), !value.isEmpty {
+            return value
+        }
+        if fallbackToLegacy {
+            return try secretStore.load(for: .ripperAPIKey) ?? ""
+        }
+        return ""
+    }
+
+    public func saveARMAPIKey(_ key: String, for id: UUID) throws {
+        try secretStore.save(key, forAccount: Self.armAPIKeyAccount(for: id))
+    }
+
+    public func deleteARMAPIKey(for id: UUID) throws {
+        try secretStore.delete(forAccount: Self.armAPIKeyAccount(for: id))
+    }
+
+    public func loadHandBrakeAPIKey(for id: UUID, fallbackToLegacy: Bool = false) throws -> String {
+        if let value = try secretStore.load(forAccount: Self.handBrakeAPIKeyAccount(for: id)), !value.isEmpty {
+            return value
+        }
+        if fallbackToLegacy {
+            return try secretStore.load(for: .handBrakeAPIKey) ?? ""
+        }
+        return ""
+    }
+
+    public func saveHandBrakeAPIKey(_ key: String, for id: UUID) throws {
+        try secretStore.save(key, forAccount: Self.handBrakeAPIKeyAccount(for: id))
+    }
+
+    public func deleteHandBrakeAPIKey(for id: UUID) throws {
+        try secretStore.delete(forAccount: Self.handBrakeAPIKeyAccount(for: id))
+    }
+
+    public func loadEngramAPIKey(for id: UUID) throws -> String {
+        try secretStore.load(forAccount: Self.engramAPIKeyAccount(for: id)) ?? ""
+    }
+
+    public func saveEngramAPIKey(_ key: String, for id: UUID) throws {
+        try secretStore.save(key, forAccount: Self.engramAPIKeyAccount(for: id))
+    }
+
+    public func deleteEngramAPIKey(for id: UUID) throws {
+        try secretStore.delete(forAccount: Self.engramAPIKeyAccount(for: id))
+    }
+
     public func clearAllSecrets() throws {
         for key in SecretKey.allCases {
             try secretStore.delete(for: key)

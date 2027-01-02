@@ -139,6 +139,210 @@ public struct HandBrakeConfig: Codable, Sendable, Equatable {
     }
 }
 
+/// Configuration for a single ARM (Automatic Ripping Machine) instance (v1.7.0 multi-instance support).
+public struct ARMInstanceConfig: Codable, Sendable, Equatable, Identifiable {
+    /// Deterministic UUID used when migrating a single v1.6.x ARM configuration into `armInstances`.
+    public static let legacyMigratedID = UUID(uuidString: "A1000000-0000-4000-8000-000000000001")!
+
+    public var id: UUID
+    public var name: String
+    public var enabled: Bool
+    public var mode: RipperSourceMode
+    public var endpointURL: String
+    public var logPath: String
+    public var allowSelfSignedCerts: Bool
+    /// Optional explicit ARM Web GUI override. When blank in HTTP mode, derived from `endpointURL`.
+    public var webGUIURL: String
+    public var notifyOnCompletion: Bool
+
+    public init(
+        id: UUID = UUID(),
+        name: String = "ARM Ripper",
+        enabled: Bool = true,
+        mode: RipperSourceMode = .httpEndpoint,
+        endpointURL: String = "",
+        logPath: String = "",
+        allowSelfSignedCerts: Bool = false,
+        webGUIURL: String = "",
+        notifyOnCompletion: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.mode = mode
+        self.endpointURL = endpointURL
+        self.logPath = logPath
+        self.allowSelfSignedCerts = allowSelfSignedCerts
+        self.webGUIURL = webGUIURL
+        self.notifyOnCompletion = notifyOnCompletion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "ARM Ripper"
+        self.enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+        self.mode = (try? c.decodeIfPresent(RipperSourceMode.self, forKey: .mode)) ?? .httpEndpoint
+        self.endpointURL = (try? c.decodeIfPresent(String.self, forKey: .endpointURL)) ?? ""
+        self.logPath = (try? c.decodeIfPresent(String.self, forKey: .logPath)) ?? ""
+        self.allowSelfSignedCerts = (try? c.decodeIfPresent(Bool.self, forKey: .allowSelfSignedCerts)) ?? false
+        self.webGUIURL = (try? c.decodeIfPresent(String.self, forKey: .webGUIURL)) ?? ""
+        self.notifyOnCompletion = (try? c.decodeIfPresent(Bool.self, forKey: .notifyOnCompletion)) ?? true
+    }
+
+    public var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "ARM Ripper" : trimmed
+    }
+
+    public var isConfigured: Bool {
+        guard enabled else { return false }
+        switch mode {
+        case .httpEndpoint:
+            return !endpointURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .logFile:
+            return !logPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    public var resolvedWebGUIURL: URL? {
+        let explicit = webGUIURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty {
+            let normalized = explicit.contains("://") ? explicit : "http://\(explicit)"
+            return URL(string: normalized)
+        }
+        guard mode == .httpEndpoint else { return nil }
+        let trimmed = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = EndpointURLParts.parse(trimmed, defaultScheme: .http, defaultPort: "8080", defaultPath: "")
+        let base = parts.composedURLString(includePath: false)
+        return base.isEmpty ? nil : URL(string: base)
+    }
+}
+
+/// Configuration for a single HandBrake server / Docker container instance (v1.7.0 multi-instance support).
+public struct HandBrakeInstanceConfig: Codable, Sendable, Equatable, Identifiable {
+    /// Deterministic UUID used when migrating a single v1.6.x HandBrake configuration into `handBrakeInstances`.
+    public static let legacyMigratedID = UUID(uuidString: "B2000000-0000-4000-8000-000000000001")!
+
+    public var id: UUID
+    public var name: String
+    public var enabled: Bool
+    public var mode: HandBrakeSourceMode
+    public var endpointURL: String
+    public var allowSelfSignedCerts: Bool
+    public var logPath: String
+    public var sshTarget: String
+    public var sshPort: Int
+    public var sshIdentityFile: String
+    public var dockerContainerName: String
+    public var remoteLogPath: String
+    public var webGUIURL: String
+    public var notifyOnCompletion: Bool
+
+    public init(
+        id: UUID = UUID(),
+        name: String = "HandBrake",
+        enabled: Bool = true,
+        mode: HandBrakeSourceMode = .sshDocker,
+        endpointURL: String = "",
+        allowSelfSignedCerts: Bool = false,
+        logPath: String = "",
+        sshTarget: String = "",
+        sshPort: Int = 22,
+        sshIdentityFile: String = "",
+        dockerContainerName: String = "handbrake",
+        remoteLogPath: String = "",
+        webGUIURL: String = "",
+        notifyOnCompletion: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.mode = mode
+        self.endpointURL = endpointURL
+        self.allowSelfSignedCerts = allowSelfSignedCerts
+        self.logPath = logPath
+        self.sshTarget = sshTarget
+        self.sshPort = sshPort
+        self.sshIdentityFile = sshIdentityFile
+        self.dockerContainerName = dockerContainerName
+        self.remoteLogPath = remoteLogPath
+        self.webGUIURL = webGUIURL
+        self.notifyOnCompletion = notifyOnCompletion
+    }
+
+    public init(from legacy: HandBrakeConfig, id: UUID = HandBrakeInstanceConfig.legacyMigratedID, name: String = "HandBrake") {
+        self.id = id
+        self.name = name
+        self.enabled = legacy.enabled
+        self.mode = legacy.mode
+        self.endpointURL = legacy.endpointURL
+        self.allowSelfSignedCerts = legacy.allowSelfSignedCerts
+        self.logPath = legacy.logPath
+        self.sshTarget = legacy.sshTarget
+        self.sshPort = legacy.sshPort
+        self.sshIdentityFile = legacy.sshIdentityFile
+        self.dockerContainerName = legacy.dockerContainerName
+        self.remoteLogPath = legacy.remoteLogPath
+        self.webGUIURL = legacy.webGUIURL
+        self.notifyOnCompletion = legacy.notifyOnCompletion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "HandBrake"
+        self.enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+        self.mode = (try? c.decodeIfPresent(HandBrakeSourceMode.self, forKey: .mode)) ?? .sshDocker
+        self.endpointURL = (try? c.decodeIfPresent(String.self, forKey: .endpointURL)) ?? ""
+        self.allowSelfSignedCerts = (try? c.decodeIfPresent(Bool.self, forKey: .allowSelfSignedCerts)) ?? false
+        self.logPath = (try? c.decodeIfPresent(String.self, forKey: .logPath)) ?? ""
+        self.sshTarget = (try? c.decodeIfPresent(String.self, forKey: .sshTarget)) ?? ""
+        self.sshPort = (try? c.decodeIfPresent(Int.self, forKey: .sshPort)) ?? 22
+        self.sshIdentityFile = (try? c.decodeIfPresent(String.self, forKey: .sshIdentityFile)) ?? ""
+        self.dockerContainerName = (try? c.decodeIfPresent(String.self, forKey: .dockerContainerName)) ?? "handbrake"
+        self.remoteLogPath = (try? c.decodeIfPresent(String.self, forKey: .remoteLogPath)) ?? ""
+        self.webGUIURL = (try? c.decodeIfPresent(String.self, forKey: .webGUIURL)) ?? ""
+        self.notifyOnCompletion = (try? c.decodeIfPresent(Bool.self, forKey: .notifyOnCompletion)) ?? true
+    }
+
+    public var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if mode == .sshDocker {
+            let container = dockerContainerName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !container.isEmpty { return container }
+        }
+        return "HandBrake"
+    }
+
+    public var asHandBrakeConfig: HandBrakeConfig {
+        HandBrakeConfig(
+            enabled: enabled,
+            mode: mode,
+            endpointURL: endpointURL,
+            allowSelfSignedCerts: allowSelfSignedCerts,
+            logPath: logPath,
+            sshTarget: sshTarget,
+            sshPort: sshPort,
+            sshIdentityFile: sshIdentityFile,
+            dockerContainerName: dockerContainerName,
+            remoteLogPath: remoteLogPath,
+            webGUIURL: webGUIURL,
+            notifyOnCompletion: notifyOnCompletion
+        )
+    }
+
+    public var resolvedWebGUIURL: URL? {
+        asHandBrakeConfig.resolvedWebGUIURL
+    }
+
+    public var isConfigured: Bool {
+        asHandBrakeConfig.isConfigured
+    }
+}
+
 public enum RipStage: String, Codable, Sendable, Equatable {
     case idle
     case identifying

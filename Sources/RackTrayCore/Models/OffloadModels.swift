@@ -392,3 +392,57 @@ public enum OffloadRunState: Sendable, Equatable {
         return false
     }
 }
+
+/// Independent folder backup profile (v1.7.0 multiple folder backup profiles).
+public struct BackupProfileConfig: Codable, Sendable, Equatable, Identifiable {
+    /// Deterministic UUID used when migrating a single v1.6.x `offload` config into `backupProfiles`.
+    public static let legacyMigratedID = UUID(uuidString: "C3000000-0000-4000-8000-000000000001")!
+
+    public var id: UUID
+    public var name: String
+    public var enabled: Bool
+    public var config: OffloadConfig
+    public var notifyOnCompletion: Bool
+    public var notifyOnMissedCatchUp: Bool
+
+    public init(
+        id: UUID = UUID(),
+        name: String = "Primary Backup",
+        enabled: Bool = true,
+        config: OffloadConfig = OffloadConfig(),
+        notifyOnCompletion: Bool = true,
+        notifyOnMissedCatchUp: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.config = config
+        self.notifyOnCompletion = notifyOnCompletion
+        self.notifyOnMissedCatchUp = notifyOnMissedCatchUp
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "Backup Profile"
+        self.enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+        self.config = (try? c.decodeIfPresent(OffloadConfig.self, forKey: .config)) ?? OffloadConfig()
+        self.notifyOnCompletion = (try? c.decodeIfPresent(Bool.self, forKey: .notifyOnCompletion)) ?? true
+        self.notifyOnMissedCatchUp = (try? c.decodeIfPresent(Bool.self, forKey: .notifyOnMissedCatchUp)) ?? true
+    }
+
+    public var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        let src = config.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !src.isEmpty {
+            let last = URL(fileURLWithPath: NSString(string: src).expandingTildeInPath).lastPathComponent
+            if !last.isEmpty && last != "/" { return last }
+        }
+        return "Folder Backup"
+    }
+
+    public var isConfigured: Bool {
+        enabled && config.isConfigured
+    }
+}

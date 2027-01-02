@@ -106,6 +106,7 @@ public struct CustomThemeConfig: Codable, Sendable, Equatable {
     public var cpuRingHex: String?
     public var ramRingHex: String?
     public var armAccentHex: String?
+    public var engramAccentHex: String?
     public var handBrakeAccentHex: String?
     public var backupAccentHex: String?
     public var cardTintHex: String?
@@ -117,6 +118,7 @@ public struct CustomThemeConfig: Codable, Sendable, Equatable {
         cpuRingHex: String? = nil,
         ramRingHex: String? = nil,
         armAccentHex: String? = nil,
+        engramAccentHex: String? = nil,
         handBrakeAccentHex: String? = nil,
         backupAccentHex: String? = nil,
         cardTintHex: String? = nil
@@ -127,6 +129,7 @@ public struct CustomThemeConfig: Codable, Sendable, Equatable {
         self.cpuRingHex = cpuRingHex
         self.ramRingHex = ramRingHex
         self.armAccentHex = armAccentHex
+        self.engramAccentHex = engramAccentHex
         self.handBrakeAccentHex = handBrakeAccentHex
         self.backupAccentHex = backupAccentHex
         self.cardTintHex = cardTintHex

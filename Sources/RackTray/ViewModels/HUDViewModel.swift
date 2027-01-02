@@ -17,6 +17,7 @@ public final class HUDViewModel {
     public var activeTab: ActiveTab = .dashboard
     public var showAllContainers: Bool = false
     public var showRsyncLog: Bool = false
+    public var expandedRsyncLogProfileIDs: Set<UUID> = []
 
     // MARK: - Settings & Secrets
 
@@ -24,6 +25,7 @@ public final class HUDViewModel {
     public var proxmoxEndpoint: EndpointURLParts {
         didSet { syncProxmoxEndpointToSettings() }
     }
+    // Primary-instance endpoint helpers (used by Onboarding Wizard)
     public var armEndpoint: EndpointURLParts {
         didSet { syncARMEndpointToSettings() }
     }
@@ -36,9 +38,14 @@ public final class HUDViewModel {
     public var backupSSHEndpoint: SSHBackupTargetParts {
         didSet { syncBackupSSHEndpointToSettings() }
     }
+
     public var proxmoxTokenSecret: String = ""
     public var ripperAPIKey: String = ""
     public var handBrakeAPIKey: String = ""
+    public var armAPIKeys: [UUID: String] = [:]
+    public var engramAPIKeys: [UUID: String] = [:]
+    public var handBrakeAPIKeys: [UUID: String] = [:]
+
     public var settingsBannerMessage: String?
     public var settingsBannerIsError: Bool = false
 
@@ -54,17 +61,25 @@ public final class HUDViewModel {
     public var proxmoxActionMessage: String?
     public var proxmoxActionIsError: Bool = false
 
-    public var ripperSnapshot: RipperSnapshot?
-    public var ripperError: String?
-    public var isRefreshingRipper: Bool = false
+    // Multi-Instance ARM Telemetry
+    public var armSnapshots: [UUID: RipperSnapshot] = [:]
+    public var armErrors: [UUID: String] = [:]
+    public var refreshingARMIDs: Set<UUID> = []
 
-    public var handBrakeSnapshot: RipperSnapshot?
-    public var handBrakeError: String?
-    public var isRefreshingHandBrake: Bool = false
+    // Multi-Instance Engram Telemetry
+    public var engramSnapshots: [UUID: EngramSnapshot] = [:]
+    public var engramErrors: [UUID: String] = [:]
+    public var refreshingEngramIDs: Set<UUID> = []
 
-    public var offloadState: OffloadRunState = .idle
-    public var activeOffloadMode: OffloadTransferMode = .oneWayBackup
-    public var backupQuickActionError: String?
+    // Multi-Instance HandBrake Telemetry
+    public var handBrakeSnapshots: [UUID: RipperSnapshot] = [:]
+    public var handBrakeErrors: [UUID: String] = [:]
+    public var refreshingHandBrakeIDs: Set<UUID> = []
+
+    // Multi-Profile Folder Backup Telemetry
+    public var backupStates: [UUID: OffloadRunState] = [:]
+    public var activeBackupModes: [UUID: OffloadTransferMode] = [:]
+    public var backupQuickActionErrors: [UUID: String] = [:]
     public var shortcutActionError: String?
 
     // MARK: - App Updates State
@@ -92,6 +107,11 @@ public final class HUDViewModel {
     public var handBrakeTestResultMessage: String?
     public var handBrakeTestSucceeded: Bool = false
 
+    /// Per-instance connection test feedback for multi-instance Settings drill-down editors.
+    public var testingInstanceIDs: Set<UUID> = []
+    public var instanceTestSucceeded: [UUID: Bool] = [:]
+    public var instanceTestMessages: [UUID: String] = [:]
+
     public var notificationTestFeedback: String?
 
     // MARK: - Login Item State
@@ -115,14 +135,16 @@ public final class HUDViewModel {
     public var onRequestOpenPopover: (() -> Void)?
     public var onRequestClosePopover: (() -> Void)?
     public var onRequestOpenSettings: ((SettingsSection?) -> Void)?
+    public var onContentIdealHeightChange: ((CGFloat) -> Void)?
 
     // MARK: - Services
 
     private let settingsStore: SettingsStore
     private let proxmoxService = ProxmoxService()
     private let ripperService = RipperMonitorService()
+    private let engramService = EngramMonitorService()
     private let handBrakeService = HandBrakeMonitorService()
-    private let offloadService = RsyncOffloadService()
+    private var offloadServices: [UUID: RsyncOffloadService] = [:]
     private let notificationService = NotificationService()
     private let loginItemService = LoginItemService()
     private let faviconService = FaviconService()
@@ -130,7 +152,7 @@ public final class HUDViewModel {
     private let updateService = AppUpdateService()
 
     private var pollingTask: Task<Void, Never>?
-    private var offloadTask: Task<Void, Never>?
+    private var offloadTasks: [UUID: Task<Void, Never>] = [:]
     private var backupScheduleTask: Task<Void, Never>?
     private var updateTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
@@ -139,6 +161,11 @@ public final class HUDViewModel {
         self.settingsStore = settingsStore
         let loaded = settingsStore.loadSettings()
         self.settings = loaded
+
+        let firstARM = loaded.armInstances.first
+        let firstHB = loaded.handBrakeInstances.first
+        let firstBackup = loaded.backupProfiles.first
+
         self.proxmoxEndpoint = EndpointURLParts.parse(
             loaded.proxmoxHostURL,
             defaultScheme: .https,
@@ -146,62 +173,345 @@ public final class HUDViewModel {
             defaultPath: ""
         )
         self.armEndpoint = EndpointURLParts.parse(
-            loaded.ripperEndpointURL,
+            firstARM?.endpointURL ?? loaded.ripperEndpointURL,
             defaultScheme: .http,
             defaultPort: "8080",
             defaultPath: "/json?mode=joblist"
         )
         self.handBrakeHTTPEndpoint = EndpointURLParts.parse(
-            loaded.handBrake.endpointURL,
+            firstHB?.endpointURL ?? loaded.handBrake.endpointURL,
             defaultScheme: .http,
             defaultPort: "5800",
             defaultPath: "/status"
         )
         self.handBrakeSSHEndpoint = SSHTargetParts.parse(
-            loaded.handBrake.sshTarget,
+            firstHB?.sshTarget ?? loaded.handBrake.sshTarget,
             defaultUser: "root"
         )
+        let primaryOffload = firstBackup?.config ?? loaded.offload
         self.backupSSHEndpoint = SSHBackupTargetParts.parse(
-            loaded.offload.targetType == .ssh ? loaded.offload.destinationTarget : "",
+            primaryOffload.targetType == .ssh ? primaryOffload.destinationTarget : "",
             defaultUser: "root",
             defaultRemotePath: "/mnt/backups/"
         )
+
         self.proxmoxTokenSecret = (try? settingsStore.loadProxmoxTokenSecret()) ?? ""
         self.ripperAPIKey = (try? settingsStore.loadRipperAPIKey()) ?? ""
         self.handBrakeAPIKey = (try? settingsStore.loadHandBrakeAPIKey()) ?? ""
+
+        for instance in loaded.armInstances {
+            let fallback = instance.id == ARMInstanceConfig.legacyMigratedID
+            self.armAPIKeys[instance.id] = (try? settingsStore.loadARMAPIKey(for: instance.id, fallbackToLegacy: fallback)) ?? ""
+        }
+        for instance in loaded.engramInstances {
+            self.engramAPIKeys[instance.id] = (try? settingsStore.loadEngramAPIKey(for: instance.id)) ?? ""
+        }
+        for instance in loaded.handBrakeInstances {
+            let fallback = instance.id == HandBrakeInstanceConfig.legacyMigratedID
+            self.handBrakeAPIKeys[instance.id] = (try? settingsStore.loadHandBrakeAPIKey(for: instance.id, fallbackToLegacy: fallback)) ?? ""
+        }
+
         self.startAtLogin = loginItemService.isEnabled
         self.loginItemFeedback = loginItemService.statusNote
     }
+
+    // MARK: - Single-Instance Compatibility Accessors
+
+    public var ripperSnapshot: RipperSnapshot? {
+        if let first = settings.enabledARMInstances.first, let snap = armSnapshots[first.id] {
+            return snap
+        }
+        return armSnapshots.values.first
+    }
+
+    public var ripperError: String? {
+        if let first = settings.enabledARMInstances.first {
+            return armErrors[first.id]
+        }
+        return armErrors.values.first
+    }
+
+    public var isRefreshingRipper: Bool {
+        !refreshingARMIDs.isEmpty
+    }
+
+    public var isRefreshingEngram: Bool {
+        !refreshingEngramIDs.isEmpty
+    }
+
+    public var handBrakeSnapshot: RipperSnapshot? {
+        if let first = settings.enabledHandBrakeInstances.first, let snap = handBrakeSnapshots[first.id] {
+            return snap
+        }
+        return handBrakeSnapshots.values.first
+    }
+
+    public var handBrakeError: String? {
+        if let first = settings.enabledHandBrakeInstances.first {
+            return handBrakeErrors[first.id]
+        }
+        return handBrakeErrors.values.first
+    }
+
+    public var isRefreshingHandBrake: Bool {
+        !refreshingHandBrakeIDs.isEmpty
+    }
+
+    public var primaryBackupProfileID: UUID {
+        settings.backupProfiles.first?.id ?? BackupProfileConfig.legacyMigratedID
+    }
+
+    public var offloadState: OffloadRunState {
+        if let running = backupStates.values.first(where: \.isRunning) {
+            return running
+        }
+        return backupStates[primaryBackupProfileID] ?? .idle
+    }
+
+    public var activeOffloadMode: OffloadTransferMode {
+        activeBackupModes[primaryBackupProfileID] ?? .oneWayBackup
+    }
+
+    public var backupQuickActionError: String? {
+        backupQuickActionErrors[primaryBackupProfileID]
+    }
+
+    // MARK: - Primary Endpoint Sync Helpers (Onboarding Compatibility)
 
     public func syncProxmoxEndpointToSettings() {
         settings.proxmoxHostURL = proxmoxEndpoint.composedURLString(includePath: false)
     }
 
     public func syncARMEndpointToSettings() {
-        settings.ripperEndpointURL = armEndpoint.composedURLString(includePath: true)
+        let composed = armEndpoint.composedURLString(includePath: true)
+        settings.ripperEndpointURL = composed
+        if settings.armInstances.isEmpty {
+            settings.armInstances.append(ARMInstanceConfig(
+                id: ARMInstanceConfig.legacyMigratedID,
+                name: "ARM Ripper",
+                enabled: true,
+                mode: settings.ripperMode,
+                endpointURL: composed,
+                logPath: settings.ripperLogPath,
+                allowSelfSignedCerts: settings.ripperAllowSelfSignedCerts,
+                notifyOnCompletion: settings.notifyOnRipCompletion
+            ))
+        } else {
+            settings.armInstances[0].mode = settings.ripperMode
+            settings.armInstances[0].endpointURL = composed
+            settings.armInstances[0].logPath = settings.ripperLogPath
+            settings.armInstances[0].allowSelfSignedCerts = settings.ripperAllowSelfSignedCerts
+            settings.armInstances[0].notifyOnCompletion = settings.notifyOnRipCompletion
+        }
+        armAPIKeys[settings.armInstances[0].id] = ripperAPIKey
     }
 
     public func syncHandBrakeHTTPEndpointToSettings() {
-        settings.handBrake.endpointURL = handBrakeHTTPEndpoint.composedURLString(includePath: true)
+        let composed = handBrakeHTTPEndpoint.composedURLString(includePath: true)
+        settings.handBrake.endpointURL = composed
+        syncLegacyHandBrakeIntoFirstInstance()
     }
 
     public func syncHandBrakeSSHEndpointToSettings() {
-        settings.handBrake.sshTarget = handBrakeSSHEndpoint.composedTarget()
+        let composed = handBrakeSSHEndpoint.composedTarget()
+        settings.handBrake.sshTarget = composed
+        syncLegacyHandBrakeIntoFirstInstance()
+    }
+
+    private func syncLegacyHandBrakeIntoFirstInstance() {
+        if settings.handBrakeInstances.isEmpty {
+            if settings.handBrake.enabled || !settings.handBrake.sshTarget.isEmpty || !settings.handBrake.endpointURL.isEmpty || !settings.handBrake.logPath.isEmpty {
+                let inst = HandBrakeInstanceConfig(from: settings.handBrake, id: HandBrakeInstanceConfig.legacyMigratedID, name: "HandBrake")
+                settings.handBrakeInstances.append(inst)
+                handBrakeAPIKeys[inst.id] = handBrakeAPIKey
+            }
+        } else {
+            let existing = settings.handBrakeInstances[0]
+            settings.handBrakeInstances[0] = HandBrakeInstanceConfig(from: settings.handBrake, id: existing.id, name: existing.name)
+            handBrakeAPIKeys[existing.id] = handBrakeAPIKey
+        }
     }
 
     public func syncBackupSSHEndpointToSettings() {
         if settings.offload.targetType == .ssh {
             settings.offload.destinationTarget = backupSSHEndpoint.composedTarget()
         }
+        if settings.backupProfiles.isEmpty {
+            settings.backupProfiles.append(BackupProfileConfig(
+                id: BackupProfileConfig.legacyMigratedID,
+                name: "Primary Backup",
+                enabled: true,
+                config: settings.offload,
+                notifyOnCompletion: settings.notifyOnOffloadCompletion,
+                notifyOnMissedCatchUp: settings.notifyOnMissedBackupCatchUp
+            ))
+        } else {
+            settings.backupProfiles[0].config = settings.offload
+            settings.backupProfiles[0].notifyOnCompletion = settings.notifyOnOffloadCompletion
+            settings.backupProfiles[0].notifyOnMissedCatchUp = settings.notifyOnMissedBackupCatchUp
+        }
     }
 
     public func syncAllEndpointPartsToSettings() {
         syncProxmoxEndpointToSettings()
-        syncARMEndpointToSettings()
-        syncHandBrakeHTTPEndpointToSettings()
-        syncHandBrakeSSHEndpointToSettings()
-        syncBackupSSHEndpointToSettings()
+        settings.syncLegacyMirrorFields()
     }
+
+    // MARK: - Multi-Instance CRUD Helpers
+
+    @discardableResult
+    public func addARMInstance() -> ARMInstanceConfig {
+        let index = settings.armInstances.count + 1
+        let instance = ARMInstanceConfig(
+            name: index == 1 ? "ARM Ripper" : "ARM Ripper \(index)",
+            enabled: true,
+            mode: .httpEndpoint,
+            endpointURL: "",
+            logPath: "",
+            allowSelfSignedCerts: false,
+            notifyOnCompletion: true
+        )
+        settings.armInstances.append(instance)
+        settings.showRipperModule = true
+        return instance
+    }
+
+    public func deleteARMInstance(id: UUID) {
+        settings.armInstances.removeAll { $0.id == id }
+        armSnapshots.removeValue(forKey: id)
+        armErrors.removeValue(forKey: id)
+        armAPIKeys.removeValue(forKey: id)
+        instanceTestMessages.removeValue(forKey: id)
+        instanceTestSucceeded.removeValue(forKey: id)
+        try? settingsStore.deleteARMAPIKey(for: id)
+    }
+
+    @discardableResult
+    public func addEngramInstance() -> EngramInstanceConfig {
+        let index = settings.engramInstances.count + 1
+        let instance = EngramInstanceConfig(
+            name: index == 1 ? "Engram" : "Engram \(index)",
+            enabled: true,
+            mode: .httpEndpoint,
+            endpointURL: "",
+            dockerContainerName: "engram",
+            notifyOnCompletion: true,
+            notifyOnReviewNeeded: true
+        )
+        settings.engramInstances.append(instance)
+        settings.showEngramModule = true
+        return instance
+    }
+
+    public func deleteEngramInstance(id: UUID) {
+        settings.engramInstances.removeAll { $0.id == id }
+        engramSnapshots.removeValue(forKey: id)
+        engramErrors.removeValue(forKey: id)
+        engramAPIKeys.removeValue(forKey: id)
+        instanceTestMessages.removeValue(forKey: id)
+        instanceTestSucceeded.removeValue(forKey: id)
+        try? settingsStore.deleteEngramAPIKey(for: id)
+    }
+
+    @discardableResult
+    public func addHandBrakeInstance(duplicatingSSHHostFrom source: HandBrakeInstanceConfig? = nil) -> HandBrakeInstanceConfig {
+        let index = settings.handBrakeInstances.count + 1
+        let instance: HandBrakeInstanceConfig
+        if let source {
+            instance = HandBrakeInstanceConfig(
+                name: "HandBrake \(index)",
+                enabled: true,
+                mode: .sshDocker,
+                sshTarget: source.sshTarget,
+                sshPort: source.sshPort,
+                sshIdentityFile: source.sshIdentityFile,
+                dockerContainerName: "handbrake-\(index)",
+                remoteLogPath: "",
+                webGUIURL: "",
+                notifyOnCompletion: source.notifyOnCompletion
+            )
+        } else {
+            instance = HandBrakeInstanceConfig(
+                name: index == 1 ? "HandBrake" : "HandBrake \(index)",
+                enabled: true,
+                mode: .sshDocker,
+                dockerContainerName: "handbrake",
+                notifyOnCompletion: true
+            )
+        }
+        settings.handBrakeInstances.append(instance)
+        settings.showHandBrakeModule = true
+        settings.syncLegacyMirrorFields()
+        return instance
+    }
+
+    public func deleteHandBrakeInstance(id: UUID) {
+        settings.handBrakeInstances.removeAll { $0.id == id }
+        handBrakeSnapshots.removeValue(forKey: id)
+        handBrakeErrors.removeValue(forKey: id)
+        handBrakeAPIKeys.removeValue(forKey: id)
+        instanceTestMessages.removeValue(forKey: id)
+        instanceTestSucceeded.removeValue(forKey: id)
+        try? settingsStore.deleteHandBrakeAPIKey(for: id)
+        settings.syncLegacyMirrorFields()
+    }
+
+    @discardableResult
+    public func addBackupProfile(duplicating source: BackupProfileConfig? = nil) -> BackupProfileConfig {
+        let index = settings.backupProfiles.count + 1
+        let profile: BackupProfileConfig
+        if let source {
+            var copiedConfig = source.config
+            copiedConfig.schedule.lastScheduledRunAt = nil
+            profile = BackupProfileConfig(
+                name: "\(source.displayName) Copy",
+                enabled: true,
+                config: copiedConfig,
+                notifyOnCompletion: source.notifyOnCompletion,
+                notifyOnMissedCatchUp: source.notifyOnMissedCatchUp
+            )
+        } else {
+            profile = BackupProfileConfig(
+                name: index == 1 ? "Primary Backup" : "Backup Profile \(index)",
+                enabled: true,
+                config: OffloadConfig(),
+                notifyOnCompletion: true,
+                notifyOnMissedCatchUp: true
+            )
+        }
+        settings.backupProfiles.append(profile)
+        settings.showBackupModule = true
+        return profile
+    }
+
+    public func deleteBackupProfile(id: UUID) {
+        cancelOffload(profileID: id)
+        settings.backupProfiles.removeAll { $0.id == id }
+        backupStates.removeValue(forKey: id)
+        activeBackupModes.removeValue(forKey: id)
+        backupQuickActionErrors.removeValue(forKey: id)
+        expandedRsyncLogProfileIDs.remove(id)
+        offloadServices.removeValue(forKey: id)
+        settings.syncLegacyMirrorFields()
+    }
+
+    public func backupProfile(for id: UUID) -> BackupProfileConfig? {
+        settings.backupProfiles.first(where: { $0.id == id })
+    }
+
+    public func backupState(for profileID: UUID) -> OffloadRunState {
+        backupStates[profileID] ?? .idle
+    }
+
+    public func activeBackupMode(for profileID: UUID) -> OffloadTransferMode {
+        activeBackupModes[profileID] ?? .oneWayBackup
+    }
+
+    public func isProfileOffline(_ id: UUID, in errors: [UUID: String]) -> Bool {
+        !settings.demoModeEnabled && errors[id] != nil
+    }
+
+    // MARK: - General Helpers
 
     public var isLoginItemAvailable: Bool {
         loginItemService.isAvailable
@@ -221,7 +531,6 @@ public final class HUDViewModel {
     }
 
     public func revealConfigInFinder() {
-        // Ensure config.json exists before revealing
         if !FileManager.default.fileExists(atPath: settingsStore.configFileURL.path) {
             try? settingsStore.saveSettings(settings)
         }
@@ -242,7 +551,7 @@ public final class HUDViewModel {
 
     public func savePopoverDimensions(width: Double, height: Double) {
         let clampedW = min(max(width, 380), 620)
-        let clampedH = min(max(height, 380), 920)
+        let clampedH = min(max(height, 360), 920)
         settings.popoverWidth = clampedW
         settings.popoverHeight = clampedH
         onPopoverSizeChange?(CGSize(width: clampedW, height: clampedH))
@@ -262,9 +571,22 @@ public final class HUDViewModel {
         onDesktopWidgetChanged?()
     }
 
-    public func saveDesktopWidgetPosition(x: Double, y: Double) {
+    public func saveDesktopWidgetPosition(
+        x: Double,
+        y: Double,
+        relativeX: Double? = nil,
+        relativeY: Double? = nil,
+        screenName: String? = nil
+    ) {
         settings.desktopWidget.originX = x
         settings.desktopWidget.originY = y
+        if let relativeX, let relativeY {
+            settings.desktopWidget.relativeX = relativeX
+            settings.desktopWidget.relativeY = relativeY
+        }
+        if let screenName {
+            settings.desktopWidget.preferredScreenName = screenName
+        }
         try? settingsStore.saveSettings(settings)
     }
 
@@ -279,10 +601,13 @@ public final class HUDViewModel {
     }
 
     public func completeOnboarding() {
-        syncAllEndpointPartsToSettings()
+        syncProxmoxEndpointToSettings()
+        syncARMEndpointToSettings()
+        syncHandBrakeHTTPEndpointToSettings()
+        syncHandBrakeSSHEndpointToSettings()
+        syncBackupSSHEndpointToSettings()
         settings.hasCompletedOnboarding = true
-        // Disable Demo Mode automatically when finishing setup with any configured real module
-        if settings.isProxmoxConfigured || settings.isRipperConfigured || settings.isHandBrakeConfigured || settings.offload.isConfigured {
+        if settings.isProxmoxConfigured || settings.isRipperConfigured || settings.isEngramConfigured || settings.isHandBrakeConfigured || settings.isAnyBackupConfigured {
             settings.demoModeEnabled = false
         }
         saveSettings()
@@ -341,21 +666,29 @@ public final class HUDViewModel {
         }
     }
 
-    public func openARMWebGUI() {
-        if let url = settings.armWebGUIURL {
+    public func openARMWebGUI(instance: ARMInstanceConfig? = nil) {
+        if let url = instance?.resolvedWebGUIURL ?? settings.armWebGUIURL {
             openURLInBrowser(url)
         }
     }
 
-    public func openHandBrakeWebGUI() {
-        if let url = settings.handBrakeWebGUIURL {
+    public func openEngramWebGUI(instance: EngramInstanceConfig) {
+        if let url = instance.resolvedWebGUIURL {
             openURLInBrowser(url)
         }
     }
 
-    public func openBackupSourceInFinder() {
-        backupQuickActionError = nil
-        let raw = settings.offload.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
+    public func openHandBrakeWebGUI(instance: HandBrakeInstanceConfig? = nil) {
+        if let url = instance?.resolvedWebGUIURL ?? settings.handBrakeWebGUIURL {
+            openURLInBrowser(url)
+        }
+    }
+
+    public func openBackupSourceInFinder(profileID: UUID? = nil) {
+        let pid = profileID ?? primaryBackupProfileID
+        backupQuickActionErrors.removeValue(forKey: pid)
+        guard let profile = backupProfile(for: pid) else { return }
+        let raw = profile.config.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
         let expanded = NSString(string: raw).expandingTildeInPath
         let url = URL(fileURLWithPath: expanded)
@@ -363,15 +696,17 @@ public final class HUDViewModel {
             onRequestClosePopover?()
             NSWorkspace.shared.open(url)
         } else {
-            backupQuickActionError = "Source folder not found: \(raw)"
+            backupQuickActionErrors[pid] = "Source folder not found: \(raw)"
         }
     }
 
-    public func openBackupDestinationInFinder() {
-        backupQuickActionError = nil
-        switch settings.offload.targetType {
+    public func openBackupDestinationInFinder(profileID: UUID? = nil) {
+        let pid = profileID ?? primaryBackupProfileID
+        backupQuickActionErrors.removeValue(forKey: pid)
+        guard let profile = backupProfile(for: pid) else { return }
+        switch profile.config.targetType {
         case .smb:
-            let raw = settings.offload.destinationTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = profile.config.destinationTarget.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else { return }
             let expanded = NSString(string: raw).expandingTildeInPath
             let url = URL(fileURLWithPath: expanded)
@@ -379,16 +714,16 @@ public final class HUDViewModel {
                 onRequestClosePopover?()
                 NSWorkspace.shared.open(url)
             } else {
-                backupQuickActionError = "SMB share not mounted at \(raw)"
+                backupQuickActionErrors[pid] = "SMB share not mounted at \(raw)"
             }
         case .ssh:
-            guard let smbURL = settings.offload.resolvedSSHSMBURL else {
-                backupQuickActionError = "Invalid SMB share URL: \(settings.offload.sshSMBShareURL)"
+            guard let smbURL = profile.config.resolvedSSHSMBURL else {
+                backupQuickActionErrors[pid] = "Invalid SMB share URL: \(profile.config.sshSMBShareURL)"
                 return
             }
             onRequestClosePopover?()
             mountAndOpenSMBShare(smbURL, onError: { [weak self] message in
-                self?.backupQuickActionError = message
+                self?.backupQuickActionErrors[pid] = message
             })
         }
     }
@@ -533,25 +868,48 @@ public final class HUDViewModel {
     }
 
     public var isRipperOffline: Bool {
-        !settings.demoModeEnabled && ripperError != nil
+        guard !settings.demoModeEnabled else { return false }
+        let configured = settings.enabledARMInstances.filter(\.isConfigured)
+        guard !configured.isEmpty else { return false }
+        return configured.allSatisfy { armErrors[$0.id] != nil }
+    }
+
+    public var isEngramOffline: Bool {
+        guard !settings.demoModeEnabled else { return false }
+        let configured = settings.enabledEngramInstances.filter(\.isConfigured)
+        guard !configured.isEmpty else { return false }
+        return configured.allSatisfy { engramErrors[$0.id] != nil }
     }
 
     public var isHandBrakeOffline: Bool {
-        !settings.demoModeEnabled && handBrakeError != nil
+        guard !settings.demoModeEnabled else { return false }
+        let configured = settings.enabledHandBrakeInstances.filter(\.isConfigured)
+        guard !configured.isEmpty else { return false }
+        return configured.allSatisfy { handBrakeErrors[$0.id] != nil }
     }
 
     private var resolvedMenuBarStatus: MenuBarStatusResolver.ResolvedStatus {
-        MenuBarStatusResolver.resolve(
+        let activeBackupStates = settings.enabledBackupProfiles.map { backupStates[$0.id] ?? .idle }
+        let armStateList = settings.enabledARMInstances.map { inst in
+            (snapshot: armSnapshots[inst.id], isOffline: !settings.demoModeEnabled && armErrors[inst.id] != nil)
+        }
+        let engramStateList = settings.enabledEngramInstances.map { inst in
+            (snapshot: engramSnapshots[inst.id], isOffline: !settings.demoModeEnabled && engramErrors[inst.id] != nil)
+        }
+        let hbStateList = settings.enabledHandBrakeInstances.map { inst in
+            (snapshot: handBrakeSnapshots[inst.id], isOffline: !settings.demoModeEnabled && handBrakeErrors[inst.id] != nil)
+        }
+
+        return MenuBarStatusResolver.resolveMultiInstance(
             defaultSymbolName: settings.menuBarIcon.symbolName,
             showBackupModule: settings.showBackupModule,
-            offloadState: offloadState,
+            backupStates: activeBackupStates,
             showRipperModule: settings.showRipperModule,
-            ripperSnapshot: ripperSnapshot,
-            isRipperOffline: isRipperOffline,
-            showHandBrakeModule: settings.showHandBrakeModule,
-            handBrakeEnabled: settings.handBrake.enabled,
-            handBrakeSnapshot: handBrakeSnapshot,
-            isHandBrakeOffline: isHandBrakeOffline,
+            ripperStates: armStateList,
+            showEngramModule: settings.showEngramModule,
+            engramStates: engramStateList,
+            showHandBrakeModule: settings.showHandBrakeModule && settings.hasAnyEnabledHandBrake,
+            handBrakeStates: hbStateList,
             showProxmoxModule: settings.showProxmoxModule,
             proxmoxSnapshot: proxmoxSnapshot,
             isProxmoxOffline: isProxmoxOffline
@@ -569,11 +927,11 @@ public final class HUDViewModel {
     // MARK: - Lifecycle & Polling
 
     public var currentAppVersionString: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.1"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.7.0"
     }
 
     public var currentAppVersion: AppVersion {
-        AppVersion(parsing: currentAppVersionString) ?? AppVersion(major: 1, minor: 6, patch: 1)
+        AppVersion(parsing: currentAppVersionString) ?? AppVersion(major: 1, minor: 7, patch: 0)
     }
 
     public var isRunningFromAppBundle: Bool {
@@ -592,17 +950,30 @@ public final class HUDViewModel {
                     guard let self else { return }
                     if route == "updates" {
                         self.openSettings(section: .updates)
+                    } else if route.hasPrefix("engram-web:") {
+                        let idStr = String(route.dropFirst("engram-web:".count))
+                        if let uuid = UUID(uuidString: idStr),
+                           let inst = self.settings.engramInstances.first(where: { $0.id == uuid }) {
+                            self.openEngramWebGUI(instance: inst)
+                        }
                     }
                 }
             }
             await self.notificationService.requestPermissionIfPossible()
         }
 
-        // Ensure an already-enabled schedule has an armed baseline timestamp
-        if settings.offload.schedule.isEnabled &&
-            settings.offload.schedule.scheduleEnabledAt == nil &&
-            settings.offload.schedule.lastScheduledRunAt == nil {
-            settings.offload.schedule.scheduleEnabledAt = Date()
+        // Ensure already-enabled profile schedules have an armed baseline timestamp
+        var scheduleArmedChanged = false
+        for idx in settings.backupProfiles.indices {
+            if settings.backupProfiles[idx].config.schedule.isEnabled &&
+                settings.backupProfiles[idx].config.schedule.scheduleEnabledAt == nil &&
+                settings.backupProfiles[idx].config.schedule.lastScheduledRunAt == nil {
+                settings.backupProfiles[idx].config.schedule.scheduleEnabledAt = Date()
+                scheduleArmedChanged = true
+            }
+        }
+        if scheduleArmedChanged {
+            settings.syncLegacyMirrorFields()
             try? settingsStore.saveSettings(settings)
         }
 
@@ -632,7 +1003,7 @@ public final class HUDViewModel {
             Task { @MainActor [weak self] in
                 // Allow network / Tailscale / SMB shares a few seconds to reconnect after macOS wakes
                 try? await Task.sleep(for: .seconds(5))
-                self?.checkScheduledBackupIfDue()
+                self?.checkScheduledBackupsIfDue()
             }
         }
     }
@@ -641,43 +1012,54 @@ public final class HUDViewModel {
         backupScheduleTask?.cancel()
         backupScheduleTask = Task { [weak self] in
             guard let self else { return }
-            // Check shortly after launch so missed scheduled backups catch up promptly
             try? await Task.sleep(for: .seconds(4))
             if !Task.isCancelled {
-                self.checkScheduledBackupIfDue()
+                self.checkScheduledBackupsIfDue()
             }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
                 if Task.isCancelled { break }
-                self.checkScheduledBackupIfDue()
+                self.checkScheduledBackupsIfDue()
             }
         }
     }
 
-    private func checkScheduledBackupIfDue() {
-        guard settings.showBackupModule,
-              settings.offload.isConfigured,
-              settings.offload.schedule.isEnabled,
-              !offloadState.isRunning else {
-            return
-        }
+    private func checkScheduledBackupsIfDue() {
+        guard settings.showBackupModule else { return }
         let now = Date()
-        guard let reason = settings.offload.schedule.dueReason(now: now) else { return }
-        settings.offload.schedule.lastScheduledRunAt = now
-        try? settingsStore.saveSettings(settings)
+        var didUpdateTimestamp = false
 
-        if case .missedCatchUp(let missedSlot) = reason, settings.notifyOnMissedBackupCatchUp {
-            let slotText = Self.formatMissedSlotDate(missedSlot)
-            Task {
-                _ = await self.notificationService.sendNotification(
-                    title: "RackTray — Catching Up on Missed Backup",
-                    subtitle: "Scheduled Folder Backup",
-                    body: "Your scheduled backup from \(slotText) was missed. Starting transfer now."
-                )
+        for idx in settings.backupProfiles.indices {
+            let profile = settings.backupProfiles[idx]
+            guard profile.isConfigured,
+                  profile.config.schedule.isEnabled,
+                  !backupState(for: profile.id).isRunning else {
+                continue
             }
+
+            guard let reason = profile.config.schedule.dueReason(now: now) else { continue }
+            settings.backupProfiles[idx].config.schedule.lastScheduledRunAt = now
+            didUpdateTimestamp = true
+
+            if case .missedCatchUp(let missedSlot) = reason, profile.notifyOnMissedCatchUp {
+                let slotText = Self.formatMissedSlotDate(missedSlot)
+                let profileName = profile.displayName
+                Task {
+                    _ = await self.notificationService.sendNotification(
+                        title: "RackTray — Catching Up on Missed Backup",
+                        subtitle: profileName,
+                        body: "Your scheduled backup from \(slotText) was missed. Starting transfer now."
+                    )
+                }
+            }
+
+            startOffload(profileID: profile.id, mode: .oneWayBackup)
         }
 
-        startOffload(mode: .oneWayBackup)
+        if didUpdateTimestamp {
+            settings.syncLegacyMirrorFields()
+            try? settingsStore.saveSettings(settings)
+        }
     }
 
     private static func formatMissedSlotDate(_ date: Date) -> String {
@@ -688,12 +1070,15 @@ public final class HUDViewModel {
         return formatter.string(from: date)
     }
 
-    public func markBackupScheduleModified() {
-        if settings.offload.schedule.isEnabled {
-            settings.offload.schedule.scheduleEnabledAt = Date()
+    public func markBackupScheduleModified(profileID: UUID? = nil) {
+        let pid = profileID ?? primaryBackupProfileID
+        guard let idx = settings.backupProfiles.firstIndex(where: { $0.id == pid }) else { return }
+        if settings.backupProfiles[idx].config.schedule.isEnabled {
+            settings.backupProfiles[idx].config.schedule.scheduleEnabledAt = Date()
         } else {
-            settings.offload.schedule.scheduleEnabledAt = nil
+            settings.backupProfiles[idx].config.schedule.scheduleEnabledAt = nil
         }
+        settings.syncLegacyMirrorFields()
     }
 
     // MARK: - Automatic App Updates
@@ -733,7 +1118,6 @@ public final class HUDViewModel {
             if userInitiated {
                 updateState = .failed(message: error.localizedDescription, release: nil)
             } else {
-                // Keep silent background startup checks unobtrusive when offline
                 updateState = .idle
             }
         }
@@ -764,7 +1148,6 @@ public final class HUDViewModel {
                     }
                 }
 
-                // Allow UI to display relaunching state briefly before exiting so the updater script swaps bundles
                 try? await Task.sleep(for: .milliseconds(350))
                 NSApplication.shared.terminate(nil)
             } catch {
@@ -793,8 +1176,9 @@ public final class HUDViewModel {
 
         async let pveTask: Void = refreshProxmox()
         async let ripTask: Void = refreshRipper()
+        async let engramTask: Void = refreshEngram()
         async let hbTask: Void = refreshHandBrake()
-        _ = await (pveTask, ripTask, hbTask)
+        _ = await (pveTask, ripTask, engramTask, hbTask)
     }
 
     public func refreshProxmox() async {
@@ -837,29 +1221,43 @@ public final class HUDViewModel {
             return
         }
 
-        guard settings.isRipperConfigured else {
-            ripperSnapshot = nil
-            ripperError = nil
+        let instances = settings.enabledARMInstances.filter(\.isConfigured)
+        let activeIDs = Set(instances.map(\.id))
+        armSnapshots = armSnapshots.filter { activeIDs.contains($0.key) }
+        armErrors = armErrors.filter { activeIDs.contains($0.key) }
+        guard !instances.isEmpty else { return }
+
+        let tasks = instances.map { instance in
+            Task { @MainActor [weak self] in
+                await self?.refreshARMInstance(instance)
+            }
+        }
+        for task in tasks {
+            await task.value
+        }
+    }
+
+    public func refreshARMInstance(_ instance: ARMInstanceConfig) async {
+        if settings.demoModeEnabled {
+            applyDemoData()
             return
         }
+        guard instance.isConfigured else { return }
 
-        isRefreshingRipper = true
-        defer { isRefreshingRipper = false }
+        refreshingARMIDs.insert(instance.id)
+        defer { refreshingARMIDs.remove(instance.id) }
+
+        let apiKey = armAPIKeys[instance.id] ?? (instance.id == ARMInstanceConfig.legacyMigratedID ? ripperAPIKey : "")
 
         do {
-            let result = try await ripperService.poll(
-                mode: settings.ripperMode,
-                endpointURL: settings.ripperEndpointURL,
-                apiKey: ripperAPIKey,
-                allowSelfSignedCerts: settings.ripperAllowSelfSignedCerts,
-                logPath: settings.ripperLogPath
-            )
-            self.ripperSnapshot = result.snapshot
-            self.ripperError = nil
+            let result = try await ripperService.poll(instance: instance, apiKey: apiKey)
+            armSnapshots[instance.id] = result.snapshot
+            armErrors.removeValue(forKey: instance.id)
 
-            if settings.notifyOnRipCompletion {
+            if instance.notifyOnCompletion {
                 for event in result.newlyCompleted {
-                    let subtitle = event.discType.map { "\($0) Rip Complete" } ?? "Disc Rip Complete"
+                    let prefix = settings.enabledARMInstances.count > 1 ? "\(instance.displayName) · " : ""
+                    let subtitle = event.discType.map { "\(prefix)\($0) Rip Complete" } ?? "\(prefix)Disc Rip Complete"
                     _ = await notificationService.sendNotification(
                         title: "RackTray — Disc Ready",
                         subtitle: subtitle,
@@ -868,7 +1266,73 @@ public final class HUDViewModel {
                 }
             }
         } catch {
-            self.ripperError = error.localizedDescription
+            armErrors[instance.id] = error.localizedDescription
+        }
+    }
+
+    public func refreshEngram() async {
+        guard settings.showEngramModule else { return }
+        if settings.demoModeEnabled {
+            applyDemoData()
+            return
+        }
+
+        let instances = settings.enabledEngramInstances.filter(\.isConfigured)
+        let activeIDs = Set(instances.map(\.id))
+        engramSnapshots = engramSnapshots.filter { activeIDs.contains($0.key) }
+        engramErrors = engramErrors.filter { activeIDs.contains($0.key) }
+        guard !instances.isEmpty else { return }
+
+        let tasks = instances.map { instance in
+            Task { @MainActor [weak self] in
+                await self?.refreshEngramInstance(instance)
+            }
+        }
+        for task in tasks {
+            await task.value
+        }
+    }
+
+    public func refreshEngramInstance(_ instance: EngramInstanceConfig) async {
+        if settings.demoModeEnabled {
+            applyDemoData()
+            return
+        }
+        guard instance.isConfigured else { return }
+
+        refreshingEngramIDs.insert(instance.id)
+        defer { refreshingEngramIDs.remove(instance.id) }
+
+        let apiKey = engramAPIKeys[instance.id] ?? ""
+
+        do {
+            let result = try await engramService.poll(instance: instance, apiKey: apiKey)
+            engramSnapshots[instance.id] = result.snapshot
+            engramErrors.removeValue(forKey: instance.id)
+
+            if instance.notifyOnCompletion {
+                for event in result.newlyCompleted {
+                    _ = await notificationService.sendNotification(
+                        title: "RackTray — Engram Complete",
+                        subtitle: instance.displayName,
+                        body: "\(event.title) finished ripping and organizing."
+                    )
+                }
+            }
+
+            if instance.notifyOnReviewNeeded {
+                for review in result.newlyNeedsReview {
+                    let detail = review.reason ?? "Human review required in Engram's Web GUI."
+                    _ = await notificationService.sendNotification(
+                        title: "RackTray — Engram Review Needed",
+                        subtitle: "\(instance.displayName) · \(review.title)",
+                        body: detail,
+                        actionRoute: "engram-web:\(instance.id.uuidString)"
+                    )
+                }
+            }
+        } catch {
+            engramErrors[instance.id] = error.localizedDescription
         }
     }
 
@@ -879,56 +1343,86 @@ public final class HUDViewModel {
             return
         }
 
-        guard settings.handBrake.enabled else {
-            handBrakeSnapshot = nil
-            handBrakeError = nil
+        let instances = settings.enabledHandBrakeInstances.filter(\.isConfigured)
+        let activeIDs = Set(instances.map(\.id))
+        handBrakeSnapshots = handBrakeSnapshots.filter { activeIDs.contains($0.key) }
+        handBrakeErrors = handBrakeErrors.filter { activeIDs.contains($0.key) }
+        guard !instances.isEmpty else { return }
+
+        let tasks = instances.map { instance in
+            Task { @MainActor [weak self] in
+                await self?.refreshHandBrakeInstance(instance)
+            }
+        }
+        for task in tasks {
+            await task.value
+        }
+    }
+
+    public func refreshHandBrakeInstance(_ instance: HandBrakeInstanceConfig) async {
+        if settings.demoModeEnabled {
+            applyDemoData()
             return
         }
+        guard instance.isConfigured else { return }
 
-        guard settings.isHandBrakeConfigured else {
-            handBrakeSnapshot = nil
-            handBrakeError = nil
-            return
-        }
+        refreshingHandBrakeIDs.insert(instance.id)
+        defer { refreshingHandBrakeIDs.remove(instance.id) }
 
-        isRefreshingHandBrake = true
-        defer { isRefreshingHandBrake = false }
+        let apiKey = handBrakeAPIKeys[instance.id] ?? (instance.id == HandBrakeInstanceConfig.legacyMigratedID ? handBrakeAPIKey : "")
 
         do {
-            let result = try await handBrakeService.poll(
-                config: settings.handBrake,
-                apiKey: handBrakeAPIKey
-            )
-            self.handBrakeSnapshot = result.snapshot
-            self.handBrakeError = nil
+            let result = try await handBrakeService.poll(instance: instance, apiKey: apiKey)
+            handBrakeSnapshots[instance.id] = result.snapshot
+            handBrakeErrors.removeValue(forKey: instance.id)
 
-            if settings.handBrake.notifyOnCompletion {
+            if instance.notifyOnCompletion {
                 for event in result.newlyCompleted {
                     _ = await notificationService.sendNotification(
                         title: "RackTray — Encode Complete",
-                        subtitle: "HandBrake Server",
+                        subtitle: "HandBrake · \(instance.displayName)",
                         body: "\(event.title) finished transcoding."
                     )
                 }
             }
         } catch {
-            self.handBrakeError = error.localizedDescription
+            handBrakeErrors[instance.id] = error.localizedDescription
         }
     }
 
-    // MARK: - Settings Persistence & Tests
+    // MARK: - Settings Persistence & Connection Tests
 
     public func saveSettings() {
         syncAllEndpointPartsToSettings()
         do {
             try settingsStore.saveSettings(settings)
             try settingsStore.saveProxmoxTokenSecret(proxmoxTokenSecret)
-            try settingsStore.saveRipperAPIKey(ripperAPIKey)
-            try settingsStore.saveHandBrakeAPIKey(handBrakeAPIKey)
+
+            for inst in settings.armInstances {
+                let key = armAPIKeys[inst.id] ?? ""
+                try settingsStore.saveARMAPIKey(key, for: inst.id)
+                if inst.id == ARMInstanceConfig.legacyMigratedID {
+                    ripperAPIKey = key
+                    try settingsStore.saveRipperAPIKey(key)
+                }
+            }
+            for inst in settings.engramInstances {
+                try settingsStore.saveEngramAPIKey(engramAPIKeys[inst.id] ?? "", for: inst.id)
+            }
+            for inst in settings.handBrakeInstances {
+                let key = handBrakeAPIKeys[inst.id] ?? ""
+                try settingsStore.saveHandBrakeAPIKey(key, for: inst.id)
+                if inst.id == HandBrakeInstanceConfig.legacyMigratedID {
+                    handBrakeAPIKey = key
+                    try settingsStore.saveHandBrakeAPIKey(key)
+                }
+            }
+
             settingsBannerIsError = false
             settingsBannerMessage = "Settings saved to config.json & Keychain."
             Task {
                 await ripperService.resetTracking()
+                await engramService.resetTracking()
                 await handBrakeService.resetTracking()
                 restartPollingLoop()
             }
@@ -944,19 +1438,58 @@ public final class HUDViewModel {
         armTestResultMessage = nil
         defer { isTestingARM = false }
 
+        guard let first = settings.armInstances.first else {
+            armTestSucceeded = false
+            armTestResultMessage = "No ARM instance configured."
+            return
+        }
+
         do {
             let summary = try await ripperService.testConnection(
-                mode: settings.ripperMode,
-                endpointURL: settings.ripperEndpointURL,
-                apiKey: ripperAPIKey,
-                allowSelfSignedCerts: settings.ripperAllowSelfSignedCerts,
-                logPath: settings.ripperLogPath
+                instance: first,
+                apiKey: armAPIKeys[first.id] ?? ripperAPIKey
             )
             armTestSucceeded = true
             armTestResultMessage = summary
         } catch {
             armTestSucceeded = false
             armTestResultMessage = error.localizedDescription
+        }
+    }
+
+    public func testARMInstance(_ instance: ARMInstanceConfig) async {
+        testingInstanceIDs.insert(instance.id)
+        instanceTestMessages.removeValue(forKey: instance.id)
+        defer { testingInstanceIDs.remove(instance.id) }
+
+        do {
+            let summary = try await ripperService.testConnection(
+                instance: instance,
+                apiKey: armAPIKeys[instance.id] ?? ""
+            )
+            instanceTestSucceeded[instance.id] = true
+            instanceTestMessages[instance.id] = summary
+        } catch {
+            instanceTestSucceeded[instance.id] = false
+            instanceTestMessages[instance.id] = error.localizedDescription
+        }
+    }
+
+    public func testEngramInstance(_ instance: EngramInstanceConfig) async {
+        testingInstanceIDs.insert(instance.id)
+        instanceTestMessages.removeValue(forKey: instance.id)
+        defer { testingInstanceIDs.remove(instance.id) }
+
+        do {
+            let summary = try await engramService.testConnection(
+                instance: instance,
+                apiKey: engramAPIKeys[instance.id] ?? ""
+            )
+            instanceTestSucceeded[instance.id] = true
+            instanceTestMessages[instance.id] = summary
+        } catch {
+            instanceTestSucceeded[instance.id] = false
+            instanceTestMessages[instance.id] = error.localizedDescription
         }
     }
 
@@ -977,6 +1510,24 @@ public final class HUDViewModel {
         } catch {
             handBrakeTestSucceeded = false
             handBrakeTestResultMessage = error.localizedDescription
+        }
+    }
+
+    public func testHandBrakeInstance(_ instance: HandBrakeInstanceConfig) async {
+        testingInstanceIDs.insert(instance.id)
+        instanceTestMessages.removeValue(forKey: instance.id)
+        defer { testingInstanceIDs.remove(instance.id) }
+
+        do {
+            let summary = try await handBrakeService.testConnection(
+                instance: instance,
+                apiKey: handBrakeAPIKeys[instance.id] ?? ""
+            )
+            instanceTestSucceeded[instance.id] = true
+            instanceTestMessages[instance.id] = summary
+        } catch {
+            instanceTestSucceeded[instance.id] = false
+            instanceTestMessages[instance.id] = error.localizedDescription
         }
     }
 
@@ -1008,7 +1559,7 @@ public final class HUDViewModel {
         let result = await notificationService.sendNotification(
             title: "RackTray HUD",
             subtitle: "Notification Test",
-            body: "Disc ripper & offload alerts are active."
+            body: "Disc ripper, Engram & folder backup alerts are active."
         )
         notificationTestFeedback = result.detail
     }
@@ -1016,33 +1567,52 @@ public final class HUDViewModel {
     // MARK: - One-Way Offload (`rsync -avh --progress`, NO `--delete`)
 
     public var rsyncCommandPreview: String {
+        rsyncCommandPreview(for: primaryBackupProfileID)
+    }
+
+    public func rsyncCommandPreview(for profileID: UUID) -> String {
+        guard let profile = backupProfile(for: profileID) else {
+            return "rsync -avh --progress <source>/ <destination>"
+        }
         do {
-            let invocation = try RsyncCommandBuilder.build(config: settings.offload, validateFilesystem: false)
+            let invocation = try RsyncCommandBuilder.build(config: profile.config, validateFilesystem: false)
             return invocation.humanReadableCommand
         } catch {
             return "rsync -avh --progress <source>/ <destination>"
         }
     }
 
-    public func startOffload(mode: OffloadTransferMode = .oneWayBackup) {
-        guard !offloadState.isRunning else { return }
+    public func startOffload(profileID: UUID? = nil, mode: OffloadTransferMode = .oneWayBackup) {
+        let pid = profileID ?? primaryBackupProfileID
+        guard !backupState(for: pid).isRunning else { return }
+        guard let profile = backupProfile(for: pid) else { return }
 
-        let config = settings.offload
-        let notify = settings.notifyOnOffloadCompletion
-        activeOffloadMode = mode
-        offloadState = .running(RsyncProgress())
+        let service: RsyncOffloadService
+        if let existing = offloadServices[pid] {
+            service = existing
+        } else {
+            let created = RsyncOffloadService()
+            offloadServices[pid] = created
+            service = created
+        }
 
-        offloadTask?.cancel()
-        offloadTask = Task { [weak self] in
+        let config = profile.config
+        let notify = profile.notifyOnCompletion
+        let profileName = profile.displayName
+        activeBackupModes[pid] = mode
+        backupStates[pid] = .running(RsyncProgress())
+
+        offloadTasks[pid]?.cancel()
+        offloadTasks[pid] = Task { [weak self] in
             guard let self else { return }
-            await self.offloadService.runOffload(config: config, mode: mode) { [weak self] event in
+            await service.runOffload(config: config, mode: mode) { [weak self] event in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     switch event {
                     case .progress(let progress):
-                        self.offloadState = .running(progress)
+                        self.backupStates[pid] = .running(progress)
                     case .completed(let summary, let filesCount, let skippedItems):
-                        self.offloadState = .succeeded(
+                        self.backupStates[pid] = .succeeded(
                             summary: summary,
                             completedAt: Date(),
                             filesCount: filesCount,
@@ -1060,7 +1630,7 @@ public final class HUDViewModel {
                                     ? "RackTray — Backup Complete"
                                     : "RackTray — Backup Complete (\(skippedItems.count) skipped)"
                             }
-                            let subtitle = isCleanup ? "One-Time Server Cleanup" : "One-Way Folder Backup"
+                            let subtitle = isCleanup ? "\(profileName) · Server Cleanup" : profileName
                             Task {
                                 _ = await self.notificationService.sendNotification(
                                     title: title,
@@ -1070,9 +1640,9 @@ public final class HUDViewModel {
                             }
                         }
                     case .cancelled:
-                        self.offloadState = .cancelled(at: Date())
+                        self.backupStates[pid] = .cancelled(at: Date())
                     case .failed(let message, let troubleItems, let errorLog):
-                        self.offloadState = .failed(
+                        self.backupStates[pid] = .failed(
                             message: message,
                             at: Date(),
                             troubleItems: troubleItems,
@@ -1084,55 +1654,67 @@ public final class HUDViewModel {
         }
     }
 
-    public func startServerCleanupSync() {
-        startOffload(mode: .serverCleanup)
+    public func startServerCleanupSync(profileID: UUID? = nil) {
+        startOffload(profileID: profileID, mode: .serverCleanup)
     }
 
-    public func cancelOffload() {
+    public func cancelOffload(profileID: UUID? = nil) {
+        let pid = profileID ?? primaryBackupProfileID
+        guard let service = offloadServices[pid] else { return }
         Task {
-            await offloadService.cancel()
+            await service.cancel()
         }
     }
 
-    public func isBackupPatternExcluded(_ pattern: String) -> Bool {
+    public func isBackupPatternExcluded(_ pattern: String, profileID: UUID? = nil) -> Bool {
+        let pid = profileID ?? primaryBackupProfileID
+        guard let profile = backupProfile(for: pid) else { return false }
         let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        return settings.offload.excludePatterns.contains(where: { existing in
+        return profile.config.excludePatterns.contains(where: { existing in
             let normExisting = existing.trimmingCharacters(in: .whitespacesAndNewlines)
             return normExisting == trimmed || normExisting == trimmed + "/" || normExisting + "/" == trimmed
         })
     }
 
-    public func addBackupExcludePatterns(_ patterns: [String], retryAfter: Bool = false) {
+    public func addBackupExcludePatterns(_ patterns: [String], profileID: UUID? = nil, retryAfter: Bool = false) {
+        let pid = profileID ?? primaryBackupProfileID
+        guard let idx = settings.backupProfiles.firstIndex(where: { $0.id == pid }) else { return }
         var changed = false
         for raw in patterns {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !isBackupPatternExcluded(trimmed) else { continue }
-            settings.offload.excludePatterns.append(trimmed)
+            guard !trimmed.isEmpty, !isBackupPatternExcluded(trimmed, profileID: pid) else { continue }
+            settings.backupProfiles[idx].config.excludePatterns.append(trimmed)
             changed = true
         }
         if changed {
+            settings.syncLegacyMirrorFields()
             try? settingsStore.saveSettings(settings)
         }
         if retryAfter {
-            startOffload()
+            startOffload(profileID: pid)
         }
     }
 
-    public func removeBackupExcludePattern(_ pattern: String) {
-        settings.offload.excludePatterns.removeAll { $0 == pattern }
+    public func removeBackupExcludePattern(_ pattern: String, profileID: UUID? = nil) {
+        let pid = profileID ?? primaryBackupProfileID
+        guard let idx = settings.backupProfiles.firstIndex(where: { $0.id == pid }) else { return }
+        settings.backupProfiles[idx].config.excludePatterns.removeAll { $0 == pattern }
+        settings.syncLegacyMirrorFields()
         try? settingsStore.saveSettings(settings)
     }
 
-    public func addMacOSHomeDefaultExcludes() {
-        addBackupExcludePatterns(OffloadConfig.macOSHomeDefaultExcludes, retryAfter: false)
+    public func addMacOSHomeDefaultExcludes(profileID: UUID? = nil) {
+        addBackupExcludePatterns(OffloadConfig.macOSHomeDefaultExcludes, profileID: profileID, retryAfter: false)
     }
 
     // MARK: - Demo Mode
 
     private func applyDemoData() {
         proxmoxError = nil
-        ripperError = nil
+        armErrors.removeAll()
+        engramErrors.removeAll()
+        handBrakeErrors.removeAll()
 
         let demoNodes = [
             ProxmoxNodeSummary(node: "pve-01", status: "online", cpu: 0.314, maxcpu: 16, mem: 42_949_672_960, maxmem: 68_719_476_736, uptime: 1_942_800),
@@ -1148,9 +1730,9 @@ public final class HUDViewModel {
                 cpuPercent: 14.2,
                 cpuCores: 8,
                 cpuModel: "Intel Core i5-12400T",
-                memoryUsedBytes: 12_884_901_888,   // 12 GiB
-                memoryTotalBytes: 34_359_738_368,  // 32 GiB
-                uptimeSeconds: 812_400,            // ~9d 9h
+                memoryUsedBytes: 12_884_901_888,
+                memoryTotalBytes: 34_359_738_368,
+                uptimeSeconds: 812_400,
                 loadAverage: ["0.38", "0.42", "0.35"],
                 pveVersion: "pve-manager/8.3.2",
                 containers: [
@@ -1178,9 +1760,9 @@ public final class HUDViewModel {
                 cpuPercent: 31.4,
                 cpuCores: 16,
                 cpuModel: "AMD Ryzen 7 PRO 5750G",
-                memoryUsedBytes: 42_949_672_960,   // 40 GiB
-                memoryTotalBytes: 68_719_476_736,  // 64 GiB
-                uptimeSeconds: 1_942_800,          // ~22d 11h
+                memoryUsedBytes: 42_949_672_960,
+                memoryTotalBytes: 68_719_476_736,
+                uptimeSeconds: 1_942_800,
                 loadAverage: ["1.42", "1.18", "0.95"],
                 pveVersion: "pve-manager/8.3.2",
                 containers: [
@@ -1219,60 +1801,111 @@ public final class HUDViewModel {
             )
         }
 
-        if settings.handBrake.enabled {
-            ripperSnapshot = RipperSnapshot(
-                jobs: [
-                    RipJob(
-                        id: "demo-arm-42",
-                        title: "Dune: Part Two (2024)",
-                        discType: "BLU-RAY",
-                        stage: .ripping,
-                        progressPercent: 42.0,
-                        eta: "00h09m15s",
-                        detailLine: "MakeMKV · Raspberry Pi Optical Drive",
-                        updatedAt: Date()
-                    )
-                ],
-                sourceDescription: "arm-pi.local",
-                checkedAt: Date()
-            )
-            handBrakeSnapshot = RipperSnapshot(
-                jobs: [
-                    RipJob(
-                        id: "demo-hb-99",
-                        title: "Interstellar (2014)",
-                        discType: "BLU-RAY",
-                        stage: .transcoding,
-                        progressPercent: 78.5,
-                        fps: 128.4,
-                        eta: "00h06m40s",
-                        detailLine: "jlesage/handbrake · H.265 10-bit · Task 1 of 1",
-                        updatedAt: Date()
-                    )
-                ],
-                sourceDescription: "pve-homelab/handbrake",
-                checkedAt: Date()
-            )
-        } else {
-            ripperSnapshot = RipperSnapshot(
-                jobs: [
-                    RipJob(
-                        id: "demo-arm-42",
-                        title: "Dune: Part Two (2024)",
-                        discType: "BLU-RAY",
-                        stage: .transcoding,
-                        progressPercent: 68.4,
-                        fps: 112.5,
-                        eta: "00h11m24s",
-                        detailLine: "HandBrakeCLI · H.265 10-bit NVENC · Task 1 of 1",
-                        updatedAt: Date()
-                    )
-                ],
-                sourceDescription: "demo-arm.local",
-                checkedAt: Date()
-            )
-            handBrakeSnapshot = nil
+        // Demo ARM instances
+        let armList = settings.enabledARMInstances.isEmpty
+            ? [ARMInstanceConfig(id: ARMInstanceConfig.legacyMigratedID, name: "ARM Ripper")]
+            : settings.enabledARMInstances
+        for (idx, inst) in armList.enumerated() {
+            if idx == 0 {
+                armSnapshots[inst.id] = RipperSnapshot(
+                    jobs: [
+                        RipJob(
+                            id: "demo-arm-\(idx)",
+                            title: "Dune: Part Two (2024)",
+                            discType: "BLU-RAY",
+                            stage: .ripping,
+                            progressPercent: 42.0,
+                            eta: "00h09m15s",
+                            detailLine: "MakeMKV · Optical Drive",
+                            updatedAt: Date()
+                        )
+                    ],
+                    sourceDescription: "arm-pi.local",
+                    checkedAt: Date()
+                )
+            } else {
+                armSnapshots[inst.id] = RipperSnapshot(jobs: [], sourceDescription: "arm-pi-\(idx + 1).local", checkedAt: Date())
+            }
         }
-        handBrakeError = nil
+
+        // Demo Engram instances
+        let engramList = settings.enabledEngramInstances
+        for (idx, inst) in engramList.enumerated() {
+            if idx == 0 {
+                engramSnapshots[inst.id] = EngramSnapshot(
+                    jobs: [
+                        EngramJob(
+                            id: "demo-engram-1",
+                            title: "The Office (S01)",
+                            contentType: .tv,
+                            stage: .ripping,
+                            progressPercent: 48.2,
+                            speed: "2.4x",
+                            etaSeconds: 680,
+                            currentTitle: 2,
+                            totalTitles: 6,
+                            currentEpisode: "S01E03",
+                            remainingEpisodesCount: 4,
+                            driveID: "/dev/sr0",
+                            detailLine: "/dev/sr0 · Title 2/6",
+                            updatedAt: Date()
+                        )
+                    ],
+                    sourceDescription: "engram.local",
+                    checkedAt: Date()
+                )
+            } else {
+                engramSnapshots[inst.id] = EngramSnapshot(
+                    jobs: [
+                        EngramJob(
+                            id: "demo-engram-2",
+                            title: "Band of Brothers (S01)",
+                            contentType: .tv,
+                            stage: .reviewNeeded,
+                            progressPercent: nil,
+                            currentTitle: 2,
+                            totalTitles: 2,
+                            currentEpisode: "S01E02",
+                            remainingEpisodesCount: 2,
+                            reviewReason: "Low-confidence episode match (2 tracks)",
+                            driveID: "/dev/sr1",
+                            updatedAt: Date()
+                        )
+                    ],
+                    sourceDescription: "nas-engram.local",
+                    checkedAt: Date()
+                )
+            }
+        }
+
+        // Demo HandBrake instances
+        let hbList = settings.enabledHandBrakeInstances
+        for (idx, inst) in hbList.enumerated() {
+            if idx == 0 {
+                handBrakeSnapshots[inst.id] = RipperSnapshot(
+                    jobs: [
+                        RipJob(
+                            id: "demo-hb-\(idx)",
+                            title: "Interstellar (2014)",
+                            discType: "BLU-RAY",
+                            stage: .transcoding,
+                            progressPercent: 78.5,
+                            fps: 128.4,
+                            eta: "00h06m40s",
+                            detailLine: "jlesage/handbrake · H.265 10-bit · Task 1 of 1",
+                            updatedAt: Date()
+                        )
+                    ],
+                    sourceDescription: "pve-homelab/\(inst.dockerContainerName)",
+                    checkedAt: Date()
+                )
+            } else {
+                handBrakeSnapshots[inst.id] = RipperSnapshot(
+                    jobs: [],
+                    sourceDescription: "pve-homelab/\(inst.dockerContainerName)",
+                    checkedAt: Date()
+                )
+            }
+        }
     }
 }

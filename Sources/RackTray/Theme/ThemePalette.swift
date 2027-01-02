@@ -9,6 +9,7 @@ public struct RackTrayPalette: Sendable {
     public let cpuRing: Color
     public let ramRing: Color
     public let armAccent: Color
+    public let engramAccent: Color
     public let handBrakeAccent: Color
     public let backupAccent: Color
     public let cardTint: Color?
@@ -25,6 +26,7 @@ public struct RackTrayPalette: Sendable {
                 cpuRing: .cyan,
                 ramRing: .blue,
                 armAccent: .cyan,
+                engramAccent: Color(hex: "#8B5CF6") ?? .purple,
                 handBrakeAccent: Color(hex: "#5B52E8") ?? .indigo,
                 backupAccent: .teal,
                 cardTint: nil
@@ -38,6 +40,7 @@ public struct RackTrayPalette: Sendable {
                 cpuRing: Color(hex: "#22D3EE") ?? .cyan,
                 ramRing: Color(hex: "#3B82F6") ?? .blue,
                 armAccent: Color(hex: "#38BDF8") ?? .cyan,
+                engramAccent: Color(hex: "#6366F1") ?? .indigo,
                 handBrakeAccent: Color(hex: "#2563EB") ?? .blue,
                 backupAccent: Color(hex: "#06B6D4") ?? .teal,
                 cardTint: Color(hex: "#0EA5E9")?.opacity(0.05)
@@ -51,6 +54,7 @@ public struct RackTrayPalette: Sendable {
                 cpuRing: Color(hex: "#34D399") ?? .green,
                 ramRing: Color(hex: "#14B8A6") ?? .teal,
                 armAccent: Color(hex: "#2DD4BF") ?? .teal,
+                engramAccent: Color(hex: "#34D399") ?? .mint,
                 handBrakeAccent: Color(hex: "#059669") ?? .green,
                 backupAccent: Color(hex: "#10B981") ?? .mint,
                 cardTint: Color(hex: "#10B981")?.opacity(0.045)
@@ -64,6 +68,7 @@ public struct RackTrayPalette: Sendable {
                 cpuRing: Color(hex: "#FBBF24") ?? .yellow,
                 ramRing: Color(hex: "#F97316") ?? .orange,
                 armAccent: Color(hex: "#F59E0B") ?? .orange,
+                engramAccent: Color(hex: "#FB923C") ?? .orange,
                 handBrakeAccent: Color(hex: "#EA580C") ?? .orange,
                 backupAccent: Color(hex: "#D97706") ?? .orange,
                 cardTint: Color(hex: "#F59E0B")?.opacity(0.045)
@@ -77,6 +82,7 @@ public struct RackTrayPalette: Sendable {
                 cpuRing: Color(hex: "#CBD5E1") ?? .gray,
                 ramRing: Color(hex: "#94A3B8") ?? .gray,
                 armAccent: Color(hex: "#94A3B8") ?? .gray,
+                engramAccent: Color(hex: "#A1A1AA") ?? .gray,
                 handBrakeAccent: Color(hex: "#64748B") ?? .gray,
                 backupAccent: Color(hex: "#94A3B8") ?? .gray,
                 cardTint: nil
@@ -105,6 +111,7 @@ public struct RackTrayPalette: Sendable {
                 cpuRing: primary,
                 ramRing: secondary,
                 armAccent: primary,
+                engramAccent: secondary,
                 handBrakeAccent: secondary,
                 backupAccent: primary,
                 cardTint: nil
@@ -120,6 +127,7 @@ public struct RackTrayPalette: Sendable {
                 cpuRing: Color(hex: custom.cpuRingHex) ?? primary,
                 ramRing: Color(hex: custom.ramRingHex) ?? secondary,
                 armAccent: Color(hex: custom.armAccentHex) ?? primary,
+                engramAccent: Color(hex: custom.engramAccentHex) ?? secondary,
                 handBrakeAccent: Color(hex: custom.handBrakeAccentHex) ?? secondary,
                 backupAccent: Color(hex: custom.backupAccentHex) ?? primary,
                 cardTint: Color(hex: custom.cardTintHex)?.opacity(0.08)

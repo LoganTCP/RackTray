@@ -8,9 +8,27 @@ public enum SecretKey: String, Sendable, CaseIterable {
 }
 
 public protocol SecretStoring: Sendable {
+    func save(_ value: String, forAccount account: String) throws
+    func load(forAccount account: String) throws -> String?
+    func delete(forAccount account: String) throws
+
     func save(_ value: String, for key: SecretKey) throws
     func load(for key: SecretKey) throws -> String?
     func delete(for key: SecretKey) throws
+}
+
+public extension SecretStoring {
+    func save(_ value: String, for key: SecretKey) throws {
+        try save(value, forAccount: key.rawValue)
+    }
+
+    func load(for key: SecretKey) throws -> String? {
+        try load(forAccount: key.rawValue)
+    }
+
+    func delete(for key: SecretKey) throws {
+        try delete(forAccount: key.rawValue)
+    }
 }
 
 public enum KeychainError: LocalizedError, Equatable, Sendable {
@@ -39,10 +57,10 @@ public final class KeychainStore: SecretStoring, Sendable {
         self.legacyService = legacyService
     }
 
-    public func save(_ value: String, for key: SecretKey) throws {
+    public func save(_ value: String, forAccount account: String) throws {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            try delete(for: key)
+            try delete(forAccount: account)
             return
         }
 
@@ -53,7 +71,7 @@ public final class KeychainStore: SecretStoring, Sendable {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key.rawValue
+            kSecAttrAccount as String: account
         ]
 
         let attributesToUpdate: [String: Any] = [
@@ -79,22 +97,22 @@ public final class KeychainStore: SecretStoring, Sendable {
         throw KeychainError.unexpectedStatus(updateStatus)
     }
 
-    public func load(for key: SecretKey) throws -> String? {
-        if let value = try loadItem(service: service, key: key) {
+    public func load(forAccount account: String) throws -> String? {
+        if let value = try loadItem(service: service, account: account) {
             return value
         }
         if let legacyService, legacyService != service,
-           let migrated = try loadItem(service: legacyService, key: key) {
+           let migrated = try loadItem(service: legacyService, account: account) {
             return migrated
         }
         return nil
     }
 
-    private func loadItem(service targetService: String, key: SecretKey) throws -> String? {
+    private func loadItem(service targetService: String, account: String) throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: targetService,
-            kSecAttrAccount as String: key.rawValue,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
@@ -117,11 +135,11 @@ public final class KeychainStore: SecretStoring, Sendable {
         return secret
     }
 
-    public func delete(for key: SecretKey) throws {
+    public func delete(forAccount account: String) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key.rawValue
+            kSecAttrAccount as String: account
         ]
 
         let status = SecItemDelete(query as CFDictionary)
@@ -134,30 +152,30 @@ public final class KeychainStore: SecretStoring, Sendable {
 /// Thread-safe in-memory secret store used for unit tests and previews.
 public final class InMemorySecretStore: SecretStoring, @unchecked Sendable {
     private let lock = NSLock()
-    private var storage: [SecretKey: String] = [:]
+    private var storage: [String: String] = [:]
 
     public init() {}
 
-    public func save(_ value: String, for key: SecretKey) throws {
+    public func save(_ value: String, forAccount account: String) throws {
         lock.lock()
         defer { lock.unlock() }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            storage.removeValue(forKey: key)
+            storage.removeValue(forKey: account)
         } else {
-            storage[key] = trimmed
+            storage[account] = trimmed
         }
     }
 
-    public func load(for key: SecretKey) throws -> String? {
+    public func load(forAccount account: String) throws -> String? {
         lock.lock()
         defer { lock.unlock() }
-        return storage[key]
+        return storage[account]
     }
 
-    public func delete(for key: SecretKey) throws {
+    public func delete(forAccount account: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        storage.removeValue(forKey: key)
+        storage.removeValue(forKey: account)
     }
 }

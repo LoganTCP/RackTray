@@ -18,7 +18,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Sendable, Hasha
         case .lookAndFeel: return "Look & Feel"
         case .shortcuts: return "Shortcuts"
         case .proxmox: return "Proxmox VE"
-        case .media: return "ARM & HandBrake"
+        case .media: return "Media Pipeline"
         case .backup: return "Folder Backup"
         case .notifications: return "Notifications"
         case .general: return "General"
@@ -50,11 +50,11 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Sendable, Hasha
         case .proxmox:
             return "proxmox ve host ip port api token secret keychain lxc containers watched zfs node multi cluster power start stop restart shutdown tls self signed show hide visibility module"
         case .media:
-            return "arm disc ripper handbrake server docker ssh container http endpoint log file web gui port 5800 8080 path api key show hide visibility module"
+            return "media pipeline arm disc ripper engram tv episode review needed loguru handbrake server docker ssh container multi instance movies shows http endpoint log file web gui port 5800 8000 8080 path api key show hide visibility module"
         case .backup:
-            return "folder backup rsync one way no delete cleanup server excluded skip ignore patterns permissions library source destination ssh smb mounted share finder mount schedule automatic hourly daily weekly missed wake launch catch up show hide visibility module"
+            return "folder backup profiles multiple rsync one way no delete cleanup server excluded skip ignore patterns permissions library source destination ssh smb mounted share finder mount schedule automatic hourly daily weekly missed wake launch catch up show hide visibility module"
         case .notifications:
-            return "notifications alerts test notification rip encode backup completion missed catch up wake scheduled update sound banner"
+            return "notifications alerts test notification rip engram review needed encode backup completion missed catch up wake scheduled update sound banner"
         case .general:
             return "general start login poll interval demo mode desktop widget float lock size config json reveal auto fit setup wizard"
         case .updates:

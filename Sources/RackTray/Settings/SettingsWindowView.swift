@@ -11,10 +11,14 @@ public struct SettingsWindowView: View {
 
     @ViewState private var searchText: String = ""
     @ViewState private var showProxmoxAdvanced = false
-    @ViewState private var showARMAdvanced = false
-    @ViewState private var showHandBrakeAdvanced = false
-    @ViewState private var showBackupAdvanced = false
-    @ViewState private var newExcludePattern: String = ""
+    @ViewState private var generalSubpage: GeneralSubpage = .root
+
+    private enum GeneralSubpage: Equatable {
+        case root
+        case startupAndPolling
+        case desktopWidget
+        case storageAndWizard
+    }
 
     // Inline Shortcut Editor state
     @ViewState private var editingShortcutID: UUID?
@@ -47,31 +51,29 @@ public struct SettingsWindowView: View {
             Divider()
 
             VStack(spacing: 0) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            if filteredSections.isEmpty {
-                                emptySearchCard
-                            } else {
-                                ForEach(filteredSections) { section in
-                                    sectionView(for: section)
-                                        .id(section)
-                                }
-                            }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if filteredSections.isEmpty {
+                            emptySearchCard
+                        } else {
+                            sectionView(for: activeDisplayedSection)
+                                .id(activeDisplayedSection)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .background(Color(nsColor: .windowBackgroundColor))
-                    .onChange(of: navigation.scrollNonce) { _, _ in
-                        guard let target = navigation.scrollTarget else { return }
-                        if !searchText.isEmpty && !target.matches(query: searchText) {
-                            searchText = ""
-                        }
-                        withAnimation(.snappy(duration: 0.28)) {
-                            proxy.scrollTo(target, anchor: .top)
-                        }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(Color(nsColor: .windowBackgroundColor))
+                .onChange(of: navigation.scrollNonce) { _, _ in
+                    generalSubpage = .root
+                    if let target = navigation.scrollTarget, !searchText.isEmpty && !target.matches(query: searchText) {
+                        searchText = ""
+                    }
+                }
+                .onChange(of: searchText) { _, _ in
+                    if !filteredSections.isEmpty && !filteredSections.contains(navigation.selectedSection) {
+                        navigation.selectedSection = filteredSections[0]
                     }
                 }
 
@@ -264,6 +266,13 @@ public struct SettingsWindowView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
+    private var activeDisplayedSection: SettingsSection {
+        if filteredSections.contains(navigation.selectedSection) {
+            return navigation.selectedSection
+        }
+        return filteredSections.first ?? navigation.selectedSection
+    }
+
     // MARK: - Section Router
 
     @ViewBuilder
@@ -276,12 +285,9 @@ public struct SettingsWindowView: View {
         case .proxmox:
             proxmoxSettingsCard
         case .media:
-            VStack(alignment: .leading, spacing: 14) {
-                armSettingsCard
-                handBrakeSettingsCard
-            }
+            MediaPipelineSettingsView(viewModel: viewModel, resetTrigger: navigation.scrollNonce)
         case .backup:
-            offloadSettingsCard
+            BackupProfilesSettingsView(viewModel: viewModel, resetTrigger: navigation.scrollNonce)
         case .notifications:
             notificationsSettingsCard
         case .general:
@@ -1109,753 +1115,97 @@ public struct SettingsWindowView: View {
         }
     }
 
-    // MARK: - 4a. ARM Disc Ripper
+    // MARK: - 6. Notifications
 
-    private var armSettingsCard: some View {
-        SettingsCard {
-            VStack(alignment: .leading, spacing: 10) {
-                moduleHeaderRow(
-                    title: "ARM Disc Ripper",
-                    systemImage: "opticaldisc",
-                    tint: viewModel.themePalette.armAccent,
-                    isVisible: $viewModel.settings.showRipperModule
-                )
-
-                if viewModel.settings.showRipperModule {
-                    Picker("Source", selection: $viewModel.settings.ripperMode) {
-                        ForEach(RipperSourceMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-
-                    if viewModel.settings.ripperMode == .httpEndpoint {
-                        endpointRow(
-                            title: "ARM Server",
-                            info: ("ARM JSON Endpoint", "http://192.168.1.x:8080/json?mode=joblist", "Standard Automatic Ripping Machine joblist endpoint (port 8080 by default). Works with LAN or Tailscale addresses."),
-                            endpoint: $viewModel.armEndpoint
-                        )
-
-                        Toggle("Advanced Options", isOn: $showARMAdvanced)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .toggleStyle(.checkbox)
-
-                        if showARMAdvanced {
-                            VStack(alignment: .leading, spacing: 8) {
-                                labeledField(
-                                    "Endpoint Path",
-                                    info: ("ARM Endpoint Path", "/json?mode=joblist", "Path appended to your ARM server URL. Defaults to /json?mode=joblist.")
-                                ) {
-                                    TextField("/json?mode=joblist", text: $viewModel.armEndpoint.path)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 11, design: .monospaced))
-                                }
-
-                                labeledField(
-                                    "Optional API Key (Keychain)",
-                                    info: ("ARM API Key", nil, "Leave blank unless ARM sits behind an authenticating proxy. Sent as Authorization: Bearer and X-API-Key.")
-                                ) {
-                                    SecureField("Optional bearer / X-API-Key", text: $viewModel.ripperAPIKey)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 11, design: .monospaced))
-                                }
-
-                                Toggle("Allow self-signed TLS for ARM endpoint", isOn: $viewModel.settings.ripperAllowSelfSignedCerts)
-                                    .font(.system(size: 11))
-                                    .toggleStyle(.switch)
-                                    .controlSize(.mini)
-                            }
-                            .padding(9)
-                            .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                    } else {
-                        labeledField(
-                            "ARM / HandBrake Log File Path",
-                            info: ("ARM Log File", "/Volumes/ARM/logs/arm.log", "Local or SMB-mounted log file. RackTray tails only the last 64 KB.")
-                        ) {
-                            HStack(spacing: 6) {
-                                TextField("/Volumes/ARM/logs/handbrake.log", text: $viewModel.settings.ripperLogPath)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 11, design: .monospaced))
-                                Button("Browse…") {
-                                    if let path = pickPath(directoriesOnly: false) {
-                                        viewModel.settings.ripperLogPath = path
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-
-                    HStack(spacing: 10) {
-                        Button {
-                            Task { await viewModel.testARMConnection() }
-                        } label: {
-                            HStack(spacing: 5) {
-                                if viewModel.isTestingARM {
-                                    ProgressView().controlSize(.mini).scaleEffect(0.75)
-                                } else {
-                                    Image(systemName: "opticaldisc")
-                                }
-                                Text("Test ARM")
-                            }
-                            .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(viewModel.isTestingARM)
-
-                        if let armResult = viewModel.armTestResultMessage {
-                            Text(armResult)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(viewModel.armTestSucceeded ? .green : .red)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                    }
-                } else {
-                    hiddenModuleNote
+    private var notificationsSettingsCard: some View {
+        let palette = viewModel.themePalette
+        let armAllOn = Binding<Bool>(
+            get: { viewModel.settings.armInstances.isEmpty ? viewModel.settings.notifyOnRipCompletion : viewModel.settings.armInstances.allSatisfy(\.notifyOnCompletion) },
+            set: { val in
+                viewModel.settings.notifyOnRipCompletion = val
+                for i in viewModel.settings.armInstances.indices {
+                    viewModel.settings.armInstances[i].notifyOnCompletion = val
                 }
             }
-        }
-    }
-
-    // MARK: - 4b. Separate HandBrake Server
-
-    private var handBrakeSettingsCard: some View {
-        let isHandBrakeVisible = Binding<Bool>(
-            get: { viewModel.settings.showHandBrakeModule && viewModel.settings.handBrake.enabled },
-            set: { enabled in
-                viewModel.settings.showHandBrakeModule = enabled
-                viewModel.settings.handBrake.enabled = enabled
-                if viewModel.settings.demoModeEnabled {
-                    Task { await viewModel.refreshAll() }
+        )
+        let engramCompleteAllOn = Binding<Bool>(
+            get: { viewModel.settings.engramInstances.isEmpty ? true : viewModel.settings.engramInstances.allSatisfy(\.notifyOnCompletion) },
+            set: { val in
+                for i in viewModel.settings.engramInstances.indices {
+                    viewModel.settings.engramInstances[i].notifyOnCompletion = val
+                }
+            }
+        )
+        let engramReviewAllOn = Binding<Bool>(
+            get: { viewModel.settings.engramInstances.isEmpty ? true : viewModel.settings.engramInstances.allSatisfy(\.notifyOnReviewNeeded) },
+            set: { val in
+                for i in viewModel.settings.engramInstances.indices {
+                    viewModel.settings.engramInstances[i].notifyOnReviewNeeded = val
+                }
+            }
+        )
+        let hbAllOn = Binding<Bool>(
+            get: { viewModel.settings.handBrakeInstances.isEmpty ? viewModel.settings.handBrake.notifyOnCompletion : viewModel.settings.handBrakeInstances.allSatisfy(\.notifyOnCompletion) },
+            set: { val in
+                viewModel.settings.handBrake.notifyOnCompletion = val
+                for i in viewModel.settings.handBrakeInstances.indices {
+                    viewModel.settings.handBrakeInstances[i].notifyOnCompletion = val
+                }
+            }
+        )
+        let backupAllOn = Binding<Bool>(
+            get: { viewModel.settings.backupProfiles.isEmpty ? viewModel.settings.notifyOnOffloadCompletion : viewModel.settings.backupProfiles.allSatisfy(\.notifyOnCompletion) },
+            set: { val in
+                viewModel.settings.notifyOnOffloadCompletion = val
+                for i in viewModel.settings.backupProfiles.indices {
+                    viewModel.settings.backupProfiles[i].notifyOnCompletion = val
+                }
+            }
+        )
+        let catchUpAllOn = Binding<Bool>(
+            get: { viewModel.settings.backupProfiles.isEmpty ? viewModel.settings.notifyOnMissedBackupCatchUp : viewModel.settings.backupProfiles.allSatisfy(\.notifyOnMissedCatchUp) },
+            set: { val in
+                viewModel.settings.notifyOnMissedBackupCatchUp = val
+                for i in viewModel.settings.backupProfiles.indices {
+                    viewModel.settings.backupProfiles[i].notifyOnMissedCatchUp = val
                 }
             }
         )
 
         return SettingsCard {
-            VStack(alignment: .leading, spacing: 10) {
-                moduleHeaderRow(
-                    title: "HandBrake Server",
-                    systemImage: "film.stack",
-                    tint: viewModel.themePalette.handBrakeAccent,
-                    isVisible: isHandBrakeVisible
-                )
-
-                if isHandBrakeVisible.wrappedValue {
-                    Picker("HandBrake Source", selection: $viewModel.settings.handBrake.mode) {
-                        ForEach(HandBrakeSourceMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-
-                    switch viewModel.settings.handBrake.mode {
-                    case .sshDocker:
-                        HStack(alignment: .bottom, spacing: 10) {
-                            labeledField(
-                                "Docker Host SSH",
-                                info: ("Docker Host SSH", "root @ 192.168.1.x", "Requires passwordless SSH key login (ssh-copy-id) and Docker socket access. Tailscale MagicDNS hostnames work too.")
-                            ) {
-                                HStack(alignment: .bottom, spacing: 5) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("User")
-                                            .font(.system(size: 9, weight: .medium))
-                                            .foregroundStyle(.tertiary)
-                                        TextField("root", text: $viewModel.handBrakeSSHEndpoint.user)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .frame(width: 96)
-                                    }
-                                    Text("@")
-                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.bottom, 3)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("IP / Hostname")
-                                            .font(.system(size: 9, weight: .medium))
-                                            .foregroundStyle(.tertiary)
-                                        TextField("192.168.1.x", text: $viewModel.handBrakeSSHEndpoint.host)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: 11, design: .monospaced))
-                                    }
-                                }
-                            }
-
-                            labeledField(
-                                "Container Name",
-                                info: ("Docker Container Name", "handbrake", "Exact container name shown by `docker ps`. Parses jlesage/handbrake logs automatically.")
-                            ) {
-                                TextField("handbrake", text: $viewModel.settings.handBrake.dockerContainerName)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 11, design: .monospaced))
-                            }
-                            .frame(width: 155)
-                        }
-
-                    case .httpEndpoint:
-                        endpointRow(
-                            title: "HandBrake Status Server",
-                            info: ("HandBrake HTTP Endpoint", "http://192.168.1.x:5800/status", "Accepts either JSON status payloads or plain-text HandBrake log output."),
-                            endpoint: $viewModel.handBrakeHTTPEndpoint
-                        )
-
-                    case .logFile:
-                        labeledField("HandBrake Log File Path (local or mounted SMB)") {
-                            HStack(spacing: 6) {
-                                TextField("/Volumes/Docker/handbrake/log/hb/conversion.log", text: $viewModel.settings.handBrake.logPath)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 11, design: .monospaced))
-                                Button("Browse…") {
-                                    if let path = pickPath(directoriesOnly: false) {
-                                        viewModel.settings.handBrake.logPath = path
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-
-                    Toggle("Advanced Options", isOn: $showHandBrakeAdvanced)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .toggleStyle(.checkbox)
-
-                    if showHandBrakeAdvanced {
-                        VStack(alignment: .leading, spacing: 8) {
-                            labeledField(
-                                "Web GUI URL Override (optional — defaults to http://<host>:5800 in SSH mode)",
-                                info: ("HandBrake Web GUI Shortcut", "http://192.168.1.x:5800", "Used by the Open Web GUI shortcut on the HandBrake HUD card. Leave blank to auto-derive port 5800 (jlesage/handbrake default).")
-                            ) {
-                                TextField("http://192.168.1.x:5800", text: $viewModel.settings.handBrake.webGUIURL)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 11, design: .monospaced))
-                            }
-
-                            switch viewModel.settings.handBrake.mode {
-                            case .sshDocker:
-                                HStack(spacing: 8) {
-                                    labeledField("SSH Port") {
-                                        TextField("22", value: $viewModel.settings.handBrake.sshPort, format: .number)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .frame(width: 68)
-                                    }
-
-                                    labeledField(
-                                        "SSH Key (optional)",
-                                        info: ("SSH Identity Key", "~/.ssh/id_ed25519", "Private key on your Mac for non-interactive SSH (BatchMode=yes).")
-                                    ) {
-                                        TextField("~/.ssh/id_ed25519", text: $viewModel.settings.handBrake.sshIdentityFile)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: 11, design: .monospaced))
-                                    }
-                                }
-
-                                labeledField(
-                                    "Remote Log Path (optional — blank reads docker logs)",
-                                    info: ("Remote Log Path", "/srv/handbrake/config/log/hb/conversion.log", "Leave blank to run `docker logs --tail 250 <container>`. Set a path to tail that file via SSH instead.")
-                                ) {
-                                    TextField("/mnt/appdata/handbrake/log/hb/conversion.log", text: $viewModel.settings.handBrake.remoteLogPath)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 11, design: .monospaced))
-                                }
-
-                            case .httpEndpoint:
-                                labeledField(
-                                    "Endpoint Path",
-                                    info: ("HandBrake Endpoint Path", "/status", "Path appended to your HandBrake HTTP server URL.")
-                                ) {
-                                    TextField("/status", text: $viewModel.handBrakeHTTPEndpoint.path)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 11, design: .monospaced))
-                                }
-
-                                labeledField("Optional API Key (Keychain)") {
-                                    SecureField("Optional bearer / X-API-Key", text: $viewModel.handBrakeAPIKey)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 11, design: .monospaced))
-                                }
-
-                                Toggle("Allow self-signed TLS for HandBrake endpoint", isOn: $viewModel.settings.handBrake.allowSelfSignedCerts)
-                                    .font(.system(size: 11))
-                                    .toggleStyle(.switch)
-                                    .controlSize(.mini)
-
-                            case .logFile:
-                                EmptyView()
-                            }
-                        }
-                        .padding(9)
-                        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-
-                    HStack(spacing: 10) {
-                        Button {
-                            Task { await viewModel.testHandBrakeConnection() }
-                        } label: {
-                            HStack(spacing: 5) {
-                                if viewModel.isTestingHandBrake {
-                                    ProgressView().controlSize(.mini).scaleEffect(0.75)
-                                } else {
-                                    Image(systemName: "film.stack")
-                                }
-                                Text("Test HandBrake")
-                            }
-                            .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(viewModel.isTestingHandBrake)
-
-                        if let hbResult = viewModel.handBrakeTestResultMessage {
-                            Text(hbResult)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(viewModel.handBrakeTestSucceeded ? .green : .red)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                    }
-                } else {
-                    Text("Separate HandBrake server is off — turn on if HandBrake runs on its own host or Docker container.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    // MARK: - 5. One-Way Folder Backup & Schedule
-
-    private var offloadSettingsCard: some View {
-        SettingsCard {
-            VStack(alignment: .leading, spacing: 10) {
-                moduleHeaderRow(
-                    title: "Folder Backup (rsync)",
-                    systemImage: "arrow.up.forward.app.fill",
-                    tint: viewModel.themePalette.backupAccent,
-                    badge: "No --delete",
-                    isVisible: $viewModel.settings.showBackupModule
-                )
-
-                if viewModel.settings.showBackupModule {
-                    let isTransferActive = viewModel.offloadState.isRunning
-
-                    if isTransferActive {
-                        HStack(spacing: 8) {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(viewModel.themePalette.backupAccent)
-                            Text("Transfer in progress — connection and path settings are locked until the backup finishes.")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 4)
-                            Button(role: .destructive) {
-                                viewModel.cancelOffload()
-                            } label: {
-                                Label("Stop", systemImage: "stop.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(viewModel.themePalette.backupAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        labeledField(
-                            "Local Source Folder",
-                            info: ("Source Folder", "~/Documents/Projects", "Contents of this folder are copied one-way with rsync -avh --progress (strictly without --delete).")
-                        ) {
-                            HStack(spacing: 6) {
-                                TextField("~/Documents/Projects", text: $viewModel.settings.offload.sourcePath)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                Button("Choose…") {
-                                    if let path = pickPath(directoriesOnly: true) {
-                                        viewModel.settings.offload.sourcePath = path
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-
-                        Picker("Target Type", selection: $viewModel.settings.offload.targetType) {
-                            ForEach(OffloadTargetType.allCases) { target in
-                                Text(target.displayName).tag(target)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .controlSize(.small)
-
-                        if viewModel.settings.offload.targetType == .ssh {
-                            HStack(alignment: .bottom, spacing: 10) {
-                                labeledField(
-                                    "SSH Host",
-                                    info: ("SSH Backup Host", "root @ 192.168.1.x", "Requires passwordless SSH key auth to the remote host.")
-                                ) {
-                                    HStack(alignment: .bottom, spacing: 5) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("User")
-                                                .font(.system(size: 9, weight: .medium))
-                                                .foregroundStyle(.tertiary)
-                                            TextField("root", text: $viewModel.backupSSHEndpoint.user)
-                                                .textFieldStyle(.roundedBorder)
-                                                .font(.system(size: 11, design: .monospaced))
-                                                .frame(width: 96)
-                                        }
-                                        Text("@")
-                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.bottom, 3)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("IP / Hostname")
-                                                .font(.system(size: 9, weight: .medium))
-                                                .foregroundStyle(.tertiary)
-                                            TextField("192.168.1.x", text: $viewModel.backupSSHEndpoint.host)
-                                                .textFieldStyle(.roundedBorder)
-                                                .font(.system(size: 11, design: .monospaced))
-                                        }
-                                    }
-                                }
-
-                                labeledField(
-                                    "Remote Folder Path",
-                                    info: ("Remote Backup Path", "/mnt/backups/", "Destination folder on the SSH server where files will be synced one-way.")
-                                ) {
-                                    TextField("/mnt/backups/", text: $viewModel.backupSSHEndpoint.remotePath)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 11, design: .monospaced))
-                                }
-                                .frame(width: 175)
-                            }
-                        } else {
-                            labeledField(
-                                "Mounted SMB Destination Folder",
-                                info: ("Mounted SMB Destination", "/Volumes/Backups/Folder/", "Mount your SMB share in Finder first (⌘K). RackTray checks that /Volumes/<Share> is mounted before syncing.")
-                            ) {
-                                HStack(spacing: 6) {
-                                    TextField("/Volumes/Backups/Folder/", text: $viewModel.settings.offload.destinationTarget)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                    Button("Choose…") {
-                                        if let path = pickPath(directoriesOnly: true) {
-                                            viewModel.settings.offload.destinationTarget = path
-                                        }
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                            }
-                        }
-                    }
-                    .disabled(isTransferActive)
-                    .opacity(isTransferActive ? 0.6 : 1.0)
-
-                    if viewModel.settings.offload.targetType == .ssh {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Toggle("Mount & open companion SMB share in Finder", isOn: $viewModel.settings.offload.sshMountSMBEnabled)
-                                .font(.system(size: 11))
-                                .toggleStyle(.checkbox)
-
-                            if viewModel.settings.offload.sshMountSMBEnabled {
-                                labeledField(
-                                    "SMB Share URL",
-                                    info: ("SMB Share Link", "smb://192.168.1.x/Backups", "Adds an Open SMB shortcut on the Folder Backup card that mounts this share and opens it in Finder.")
-                                ) {
-                                    TextField("smb://192.168.1.x/Backups", text: $viewModel.settings.offload.sshSMBShareURL)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 11, design: .monospaced))
-                                }
-                            }
-                        }
-                        .padding(8)
-                        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-
-                    Divider().opacity(0.4)
-
-                    // Scheduled Automatic Backups
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Automatic Schedule")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                Text(viewModel.settings.offload.schedule.summaryText)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Picker("Schedule", selection: $viewModel.settings.offload.schedule.frequency) {
-                                ForEach(BackupScheduleFrequency.allCases) { freq in
-                                    Text(freq.displayName).tag(freq)
-                                }
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .controlSize(.small)
-                            .frame(width: 240)
-                            .onChange(of: viewModel.settings.offload.schedule.frequency) { _, _ in
-                                viewModel.markBackupScheduleModified()
-                            }
-                        }
-
-                        if viewModel.settings.offload.schedule.isEnabled {
-                            HStack(spacing: 12) {
-                                if viewModel.settings.offload.schedule.frequency == .weekly {
-                                    Picker("Day", selection: $viewModel.settings.offload.schedule.weekday) {
-                                        ForEach(BackupScheduleConfig.weekdayNames, id: \.value) { day in
-                                            Text(day.full).tag(day.value)
-                                        }
-                                    }
-                                    .controlSize(.small)
-                                    .frame(width: 145)
-                                    .onChange(of: viewModel.settings.offload.schedule.weekday) { _, _ in
-                                        viewModel.markBackupScheduleModified()
-                                    }
-                                }
-
-                                if viewModel.settings.offload.schedule.frequency != .hourly {
-                                    Picker("Hour", selection: $viewModel.settings.offload.schedule.hour) {
-                                        ForEach(0..<24, id: \.self) { h in
-                                            let period = h >= 12 ? "PM" : "AM"
-                                            let hr12 = h % 12 == 0 ? 12 : h % 12
-                                            Text("\(hr12) \(period)").tag(h)
-                                        }
-                                    }
-                                    .controlSize(.small)
-                                    .frame(width: 110)
-                                    .onChange(of: viewModel.settings.offload.schedule.hour) { _, _ in
-                                        viewModel.markBackupScheduleModified()
-                                    }
-                                }
-
-                                Picker("Minute", selection: $viewModel.settings.offload.schedule.minute) {
-                                    ForEach([0, 15, 30, 45], id: \.self) { m in
-                                        Text(String(format: ":%02d", m)).tag(m)
-                                    }
-                                }
-                                .controlSize(.small)
-                                .frame(width: 96)
-                                .onChange(of: viewModel.settings.offload.schedule.minute) { _, _ in
-                                    viewModel.markBackupScheduleModified()
-                                }
-
-                                Spacer()
-                            }
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Toggle(
-                                    "Run missed backup on wake / next launch",
-                                    isOn: Binding(
-                                        get: { viewModel.settings.offload.schedule.runMissedOnWakeOrLaunch },
-                                        set: { enabled in
-                                            viewModel.settings.offload.schedule.runMissedOnWakeOrLaunch = enabled
-                                            if enabled {
-                                                viewModel.markBackupScheduleModified()
-                                            }
-                                        }
-                                    )
-                                )
-                                .font(.system(size: 11))
-                                .toggleStyle(.switch)
-                                .controlSize(.mini)
-
-                                Text("If your Mac was asleep or RackTray was closed during a scheduled backup, catch up automatically once awake.")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.top, 2)
-                        }
-                    }
-                    .padding(9)
-                    .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                    // Excluded Files & Folders (--exclude)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 5) {
-                            Text("Excluded Files & Folders")
-                                .font(.system(size: 11.5, weight: .semibold))
-                            FieldInfoButton(
-                                title: "Rsync Exclude Patterns",
-                                example: "/Library/Caches/, .Trash/, *.tmp",
-                                detail: "Skip unreadable, protected, or unwanted files/folders using rsync --exclude rules. Leading `/` anchors a path to your Source Folder. Tip: when backing up ~, use '+ macOS Home Defaults' or grant RackTray Full Disk Access in System Settings."
-                            )
-                            if !viewModel.settings.offload.excludePatterns.isEmpty {
-                                Text("\(viewModel.settings.offload.excludePatterns.count)")
-                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(.primary.opacity(0.08), in: Capsule())
-                            }
-                            Spacer()
-                            Button {
-                                viewModel.addMacOSHomeDefaultExcludes()
-                            } label: {
-                                Label("macOS Home Defaults", systemImage: "plus.circle")
-                                    .font(.system(size: 10, weight: .medium))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .help("Add common macOS TCC-protected ~/Library folders, Caches, .Trash, and .DS_Store")
-
-                            if !viewModel.settings.offload.excludePatterns.isEmpty {
-                                Button("Clear") {
-                                    viewModel.settings.offload.excludePatterns.removeAll()
-                                }
-                                .font(.system(size: 10, weight: .medium))
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        HStack(spacing: 6) {
-                            TextField("/Library/Caches/ or *.tmp", text: $newExcludePattern)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 11, design: .monospaced))
-                                .onSubmit {
-                                    addDraftExcludePattern()
-                                }
-
-                            Button("Add") {
-                                addDraftExcludePattern()
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(newExcludePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                            Button("Browse…") {
-                                if let picked = pickFileOrDirectory(initialDirectory: viewModel.settings.offload.sourcePath) {
-                                    let rel = RsyncCommandBuilder.relativeExcludePattern(
-                                        forPath: picked,
-                                        sourcePath: viewModel.settings.offload.sourcePath
-                                    )
-                                    viewModel.addBackupExcludePatterns([rel], retryAfter: false)
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-
-                        if viewModel.settings.offload.excludePatterns.isEmpty {
-                            Text("No excluded paths yet. Trouble files reported by rsync can also be excluded in one click from the Folder Backup card.")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    ForEach(viewModel.settings.offload.excludePatterns, id: \.self) { pattern in
-                                        HStack(spacing: 6) {
-                                            Text(pattern)
-                                                .font(.system(size: 10.5, design: .monospaced))
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
-                                            Spacer()
-                                            Button {
-                                                viewModel.removeBackupExcludePattern(pattern)
-                                            } label: {
-                                                Image(systemName: "xmark.circle.fill")
-                                                    .font(.system(size: 11))
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            .buttonStyle(.plain)
-                                            .help("Remove exclusion")
-                                        }
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    }
-                                }
-                            }
-                            .frame(maxHeight: 118)
-                        }
-                    }
-                    .padding(9)
-                    .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                    Toggle("Advanced Options", isOn: $showBackupAdvanced)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .toggleStyle(.checkbox)
-
-                    if showBackupAdvanced {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if viewModel.settings.offload.targetType == .ssh {
-                                HStack(spacing: 8) {
-                                    labeledField("SSH Port") {
-                                        TextField("22", value: $viewModel.settings.offload.sshPort, format: .number)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .frame(width: 68)
-                                    }
-
-                                    labeledField("SSH Key (optional)") {
-                                        TextField("~/.ssh/id_ed25519", text: $viewModel.settings.offload.sshIdentityFile)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: 11, design: .monospaced))
-                                    }
-                                }
-                                .disabled(isTransferActive)
-                                .opacity(isTransferActive ? 0.6 : 1.0)
-                            }
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("COMMAND PREVIEW (STRICT ONE-WAY)")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.secondary)
-                                Text(viewModel.rsyncCommandPreview)
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.teal)
-                                    .textSelection(.enabled)
-                                    .padding(7)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                        }
-                        .padding(9)
-                        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                } else {
-                    hiddenModuleNote
-                }
-            }
-        }
-    }
-
-    // MARK: - 6. Notifications
-
-    private var notificationsSettingsCard: some View {
-        let palette = viewModel.themePalette
-        return SettingsCard {
             VStack(alignment: .leading, spacing: 8) {
                 SectionHeaderRow(title: "Notifications", systemImage: "bell.badge.fill", tint: palette.primary)
 
-                Toggle("Notify on ARM disc rip completion", isOn: $viewModel.settings.notifyOnRipCompletion)
+                Text("Quick toggles apply across all configured instances/profiles. You can also customize alerts per instance in Media Pipeline or Folder Backup.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+
+                Toggle("Notify on ARM disc rip completion", isOn: armAllOn)
                     .font(.system(size: 11.5))
                     .toggleStyle(.switch)
                     .controlSize(.mini)
 
-                Toggle("Notify on HandBrake encode completion", isOn: $viewModel.settings.handBrake.notifyOnCompletion)
+                Toggle("Notify when Engram job needs Human Review (Review Needed)", isOn: engramReviewAllOn)
                     .font(.system(size: 11.5))
                     .toggleStyle(.switch)
                     .controlSize(.mini)
 
-                Toggle("Notify when folder backup completes", isOn: $viewModel.settings.notifyOnOffloadCompletion)
+                Toggle("Notify on Engram job completion", isOn: engramCompleteAllOn)
                     .font(.system(size: 11.5))
                     .toggleStyle(.switch)
                     .controlSize(.mini)
 
-                Toggle("Notify when catching up on a missed scheduled backup", isOn: $viewModel.settings.notifyOnMissedBackupCatchUp)
+                Toggle("Notify on HandBrake encode completion", isOn: hbAllOn)
+                    .font(.system(size: 11.5))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+
+                Toggle("Notify when folder backup completes", isOn: backupAllOn)
+                    .font(.system(size: 11.5))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+
+                Toggle("Notify when catching up on a missed scheduled backup", isOn: catchUpAllOn)
                     .font(.system(size: 11.5))
                     .toggleStyle(.switch)
                     .controlSize(.mini)
@@ -1882,94 +1232,100 @@ public struct SettingsWindowView: View {
         }
     }
 
-    // MARK: - 7. General
+    // MARK: - 7. General (macOS General-Style Drill-Down)
 
+    @ViewBuilder
     private var generalSettingsCard: some View {
-        SettingsCard {
-            VStack(alignment: .leading, spacing: 9) {
-                SectionHeaderRow(title: "General", systemImage: "slider.horizontal.3", tint: .secondary)
-
+        switch generalSubpage {
+        case .root:
+            VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Toggle(
-                        "Start RackTray at Login",
-                        isOn: Binding(
-                            get: { viewModel.startAtLogin },
-                            set: { viewModel.setStartAtLogin($0) }
-                        )
-                    )
-                    .font(.system(size: 11.5))
-                    .toggleStyle(.checkbox)
-                    .disabled(!viewModel.isLoginItemAvailable)
-
-                    if let note = viewModel.loginItemFeedback {
-                        Text(note)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                HStack {
-                    Text("Poll Interval")
+                    Text("General")
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                    Text("Startup behavior, polling cadence, Desktop Glass Widget, and persistent config storage.")
                         .font(.system(size: 11.5))
-                    Spacer()
-                    Picker("Poll Interval", selection: $viewModel.settings.pollIntervalSeconds) {
-                        Text("5s").tag(5.0)
-                        Text("10s").tag(10.0)
-                        Text("30s").tag(30.0)
-                        Text("60s").tag(60.0)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    .frame(width: 210)
+                        .foregroundStyle(.secondary)
                 }
 
-                Toggle("Demo Mode (preview HUD with sample Proxmox/ZFS/ARM data)", isOn: $viewModel.settings.demoModeEnabled)
-                    .font(.system(size: 11.5))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .onChange(of: viewModel.settings.demoModeEnabled) { _, _ in
-                        Task { await viewModel.refreshAll() }
+                SettingsGroupedContainer {
+                    SettingsDrillRow(
+                        title: "Startup & Polling",
+                        subtitle: "Login item · Poll every \(Int(viewModel.settings.pollIntervalSeconds))s\(viewModel.settings.demoModeEnabled ? " · Demo Mode ON" : "")",
+                        systemImage: "arrow.triangle.2.circlepath",
+                        iconColor: .blue,
+                        trailingStatus: viewModel.startAtLogin ? "At Login" : nil
+                    ) {
+                        withAnimation(.snappy(duration: 0.2)) { generalSubpage = .startupAndPolling }
                     }
 
-                Divider().opacity(0.4)
+                    Divider().padding(.leading, 46)
 
-                VStack(alignment: .leading, spacing: 7) {
-                    Toggle(
-                        "Show Desktop Glass Widget",
-                        isOn: Binding(
-                            get: { viewModel.settings.desktopWidget.enabled },
-                            set: { enabled in
-                                var next = viewModel.settings.desktopWidget
-                                next.enabled = enabled
-                                viewModel.updateDesktopWidget(next)
-                            }
-                        )
-                    )
-                    .font(.system(size: 11.5, weight: .medium))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
+                    SettingsDrillRow(
+                        title: "Desktop Glass Widget",
+                        subtitle: viewModel.settings.desktopWidget.enabled
+                            ? "\(viewModel.settings.desktopWidget.size.displayName) · \(viewModel.settings.desktopWidget.floatOnTop ? "Floating" : "Pinned to desktop")"
+                            : "Disabled",
+                        systemImage: "rectangle.inset.filled.and.person.filled",
+                        iconColor: viewModel.themePalette.engramAccent,
+                        trailingStatus: viewModel.settings.desktopWidget.enabled ? "On" : "Off",
+                        trailingStatusColor: viewModel.settings.desktopWidget.enabled ? .green : .secondary
+                    ) {
+                        withAnimation(.snappy(duration: 0.2)) { generalSubpage = .desktopWidget }
+                    }
 
-                    if viewModel.settings.desktopWidget.enabled {
-                        HStack {
-                            Text("Widget Size")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Picker(
-                                "Widget Size",
-                                selection: Binding(
-                                    get: { viewModel.settings.desktopWidget.size },
-                                    set: { size in
-                                        var next = viewModel.settings.desktopWidget
-                                        next.size = size
-                                        viewModel.updateDesktopWidget(next)
-                                    }
+                    Divider().padding(.leading, 46)
+
+                    SettingsDrillRow(
+                        title: "Storage, Layout & Setup Wizard",
+                        subtitle: viewModel.configDisplayPath,
+                        systemImage: "folder.badge.gearshape",
+                        iconColor: .gray
+                    ) {
+                        withAnimation(.snappy(duration: 0.2)) { generalSubpage = .storageAndWizard }
+                    }
+                }
+            }
+
+        case .startupAndPolling:
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsDrillBackBar(
+                    backTitle: "General",
+                    currentTitle: "Startup & Polling",
+                    onBack: { withAnimation(.snappy(duration: 0.2)) { generalSubpage = .root } }
+                )
+
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Toggle(
+                                "Start RackTray at Login",
+                                isOn: Binding(
+                                    get: { viewModel.startAtLogin },
+                                    set: { viewModel.setStartAtLogin($0) }
                                 )
-                            ) {
-                                ForEach(DesktopWidgetSize.allCases) { size in
-                                    Text(size.displayName).tag(size)
-                                }
+                            )
+                            .font(.system(size: 11.5))
+                            .toggleStyle(.checkbox)
+                            .disabled(!viewModel.isLoginItemAvailable)
+
+                            if let note = viewModel.loginItemFeedback {
+                                Text(note)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Divider().opacity(0.4)
+
+                        HStack {
+                            Text("Poll Interval")
+                                .font(.system(size: 11.5))
+                            Spacer()
+                            Picker("Poll Interval", selection: $viewModel.settings.pollIntervalSeconds) {
+                                Text("5s").tag(5.0)
+                                Text("10s").tag(10.0)
+                                Text("30s").tag(30.0)
+                                Text("60s").tag(60.0)
                             }
                             .labelsHidden()
                             .pickerStyle(.segmented)
@@ -1977,77 +1333,154 @@ public struct SettingsWindowView: View {
                             .frame(width: 210)
                         }
 
-                        Toggle(
-                            "Float above other windows (off = pinned to desktop)",
-                            isOn: Binding(
-                                get: { viewModel.settings.desktopWidget.floatOnTop },
-                                set: { float in
-                                    var next = viewModel.settings.desktopWidget
-                                    next.floatOnTop = float
-                                    viewModel.updateDesktopWidget(next)
-                                }
-                            )
-                        )
-                        .font(.system(size: 11))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
+                        Divider().opacity(0.4)
 
-                        Toggle(
-                            "Lock widget position",
-                            isOn: Binding(
-                                get: { viewModel.settings.desktopWidget.locked },
-                                set: { locked in
-                                    var next = viewModel.settings.desktopWidget
-                                    next.locked = locked
-                                    viewModel.updateDesktopWidget(next)
-                                }
-                            )
-                        )
-                        .font(.system(size: 11))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
+                        Toggle("Demo Mode (preview HUD with sample Proxmox/ZFS/ARM/Engram data)", isOn: $viewModel.settings.demoModeEnabled)
+                            .font(.system(size: 11.5))
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .onChange(of: viewModel.settings.demoModeEnabled) { _, _ in
+                                Task { await viewModel.refreshAll() }
+                            }
                     }
                 }
+            }
 
-                Divider().opacity(0.4)
+        case .desktopWidget:
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsDrillBackBar(
+                    backTitle: "General",
+                    currentTitle: "Desktop Glass Widget",
+                    onBack: { withAnimation(.snappy(duration: 0.2)) { generalSubpage = .root } }
+                )
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("PERSISTENT CONFIG FILE")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.secondary)
-                    Text(viewModel.configDisplayPath)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle(
+                            "Show Desktop Glass Widget",
+                            isOn: Binding(
+                                get: { viewModel.settings.desktopWidget.enabled },
+                                set: { enabled in
+                                    var next = viewModel.settings.desktopWidget
+                                    next.enabled = enabled
+                                    viewModel.updateDesktopWidget(next)
+                                }
+                            )
+                        )
+                        .font(.system(size: 11.5, weight: .medium))
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
 
-                    HStack(spacing: 8) {
-                        Button {
-                            viewModel.revealConfigInFinder()
-                        } label: {
-                            Label("Reveal Config", systemImage: "folder")
-                                .font(.system(size: 11, weight: .medium))
+                        if viewModel.settings.desktopWidget.enabled {
+                            Divider().opacity(0.4)
+
+                            HStack {
+                                Text("Widget Size")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Picker(
+                                    "Widget Size",
+                                    selection: Binding(
+                                        get: { viewModel.settings.desktopWidget.size },
+                                        set: { size in
+                                            var next = viewModel.settings.desktopWidget
+                                            next.size = size
+                                            viewModel.updateDesktopWidget(next)
+                                        }
+                                    )
+                                ) {
+                                    ForEach(DesktopWidgetSize.allCases) { size in
+                                        Text(size.displayName).tag(size)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                .controlSize(.small)
+                                .frame(width: 210)
+                            }
+
+                            Toggle(
+                                "Float above other windows (off = pinned to desktop)",
+                                isOn: Binding(
+                                    get: { viewModel.settings.desktopWidget.floatOnTop },
+                                    set: { float in
+                                        var next = viewModel.settings.desktopWidget
+                                        next.floatOnTop = float
+                                        viewModel.updateDesktopWidget(next)
+                                    }
+                                )
+                            )
+                            .font(.system(size: 11.5))
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+
+                            Toggle(
+                                "Lock widget position",
+                                isOn: Binding(
+                                    get: { viewModel.settings.desktopWidget.locked },
+                                    set: { locked in
+                                        var next = viewModel.settings.desktopWidget
+                                        next.locked = locked
+                                        viewModel.updateDesktopWidget(next)
+                                    }
+                                )
+                            )
+                            .font(.system(size: 11.5))
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                    }
+                }
+            }
 
-                        Button {
-                            viewModel.resetPopoverDimensions()
-                        } label: {
-                            Label("Auto-Fit HUD", systemImage: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+        case .storageAndWizard:
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsDrillBackBar(
+                    backTitle: "General",
+                    currentTitle: "Storage, Layout & Setup Wizard",
+                    onBack: { withAnimation(.snappy(duration: 0.2)) { generalSubpage = .root } }
+                )
 
-                        Button {
-                            viewModel.openSetupWizard()
-                        } label: {
-                            Label("Setup Wizard…", systemImage: "wand.and.stars")
-                                .font(.system(size: 11, weight: .medium))
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("PERSISTENT CONFIG FILE")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        Text(viewModel.configDisplayPath)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        HStack(spacing: 8) {
+                            Button {
+                                viewModel.revealConfigInFinder()
+                            } label: {
+                                Label("Reveal Config", systemImage: "folder")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
+                                viewModel.resetPopoverDimensions()
+                            } label: {
+                                Label("Auto-Fit HUD", systemImage: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
+                                viewModel.openSetupWizard()
+                            } label: {
+                                Label("Setup Wizard…", systemImage: "wand.and.stars")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                 }
             }
@@ -2568,17 +2001,6 @@ public struct SettingsWindowView: View {
             }
             content()
         }
-    }
-
-    private func addDraftExcludePattern() {
-        let trimmed = newExcludePattern.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let normalized = RsyncCommandBuilder.relativeExcludePattern(
-            forPath: trimmed,
-            sourcePath: viewModel.settings.offload.sourcePath
-        )
-        viewModel.addBackupExcludePatterns([normalized], retryAfter: false)
-        newExcludePattern = ""
     }
 
     private func pickFileOrDirectory(initialDirectory: String) -> String? {
